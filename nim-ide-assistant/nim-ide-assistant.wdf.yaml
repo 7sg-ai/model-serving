@@ -500,7 +500,7 @@ scenarios:
         cluster: khyathi-cluster
         namespace: model-serving
         context: khyathi-model-serving
-        endpoint: https://khyathi-api.khyathi-bridge.svc.cluster.local:443
+        endpoint: https://kubernetes.default.svc.cluster.local:443
         tdfRef: model-serving-rke2-khyathi
         credentialRef: khyathi-model-serving-kubeconfig
       components:
