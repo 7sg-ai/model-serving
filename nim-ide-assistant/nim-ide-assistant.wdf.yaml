@@ -388,3 +388,121 @@ scenarios:
       components:
       - nim-server
       - ide-api
+  - name: rke2-gpu-khyathi
+    description: RKE2 GPU node on khyathi-cluster in namespace model-serving. NIM Deployment first, then ide-api. No SSH and no runtime.gpu.
+    evaluation:
+      judge:
+        prompt_version: gpu-synthetic-goldens.v1
+        prompt: >
+          Score structure and intent, not string equality. Goldens are synthetic
+          multi-turn coding templates (plan, implement, tests, review notes), not
+          verbatim answers. Judge the assistant's last reply against the last user
+          turn: it PASSES when it addresses that turn's intent (plan, code, tests,
+          or review) with plausible structure. Extra correct detail is fine. Fail
+          only on empty/refusal answers or a clearly unrelated topic.
+      sla:
+        semantic_quality_min: 0.6
+        accepted_answer_rate_min_pct: 60
+      gate_enabled: false
+    models:
+    - model: qwen/qwen2.5-coder-32b-instruct
+      minReplicaCount: 1
+      maxReplicaCount: 2
+      serving:
+        provider: rke2
+        endpointEnv: NIM_API_URL
+    topology:
+      components:
+      - name: nim-server
+        role: custom
+        runtime:
+          platform: kubernetes
+          regions:
+          - khyathi
+          image:
+            repository: nvcr.io/nim/qwen/qwen2.5-coder-32b-instruct
+            tag: latest
+          resources:
+            cpu: '4'
+            memory: 32Gi
+            gpu:
+              count: 1
+              type: RTX6000
+          autoscaling:
+            minReplicas: 1
+            maxReplicas: 2
+            policy:
+              metric: cpu
+              target: 70
+          env:
+          - name: NIM_MODEL_NAME
+            value: qwen/qwen2.5-coder-32b-instruct
+          envFromSecretRefs:
+          - ngc-api-key
+        endpoints:
+        - name: http
+          port: 8000
+          exposure: internal
+          protocol: http
+          path: /v1
+      - name: ide-api
+        role: api
+        runtime:
+          platform: kubernetes
+          regions:
+          - khyathi
+          image:
+            repository: model-serving/nim-ide-assistant
+            tag: latest
+            context: .
+            dockerfile: deploy/Dockerfile.python
+          resources:
+            cpu: '2'
+            memory: 4Gi
+          autoscaling:
+            minReplicas: 1
+            maxReplicas: 1
+            policy:
+              metric: cpu
+              target: 70
+          env:
+          - name: NIM_API_URL
+            value: http://nim-server.model-serving.svc:8000/v1/chat/completions
+          - name: BACKEND_URLS
+            value: http://nim-server.model-serving.svc:8000/v1/chat/completions
+          - name: BACKEND_STRATEGY
+            value: round_robin
+          - name: NIM_MODEL_NAME
+            value: qwen/qwen2.5-coder-32b-instruct
+          - name: LOAD_MODEL_WEIGHTS
+            value: 'false'
+          - name: AUTO_DEPLOY_MODEL
+            value: 'false'
+          - name: HOST
+            value: 0.0.0.0
+          - name: PORT
+            value: '8080'
+          - name: GOOGLE_GENAI_USE_VERTEXAI
+            value: 'false'
+          envFromSecretRefs:
+          - ide-api-key
+        endpoints:
+        - name: http
+          port: 8080
+          exposure: public
+          protocol: http
+          path: /v1
+    deployments:
+    - name: khyathi
+      target:
+        provider: onprem
+        region: khyathi
+        cluster: khyathi-cluster
+        namespace: model-serving
+        context: khyathi-model-serving
+        endpoint: https://khyathi-api.khyathi-bridge.svc.cluster.local:443
+        tdfRef: model-serving-rke2-khyathi
+        credentialRef: khyathi-model-serving-kubeconfig
+      components:
+      - nim-server
+      - ide-api
