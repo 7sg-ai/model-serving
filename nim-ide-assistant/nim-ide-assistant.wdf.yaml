@@ -403,6 +403,8 @@ scenarios:
       sla:
         semantic_quality_min: 0.6
         accepted_answer_rate_min_pct: 60
+        latency_p95_ms: 40000
+        error_rate_max_pct: 5
       gate_enabled: false
     models:
     - model: qwen/qwen2.5-coder-32b-instruct
