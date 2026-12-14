@@ -1,38 +1,37 @@
-# Workload Definition File (WDF) — generated for hf-ide-assistant
-# apiVersion wdf.7sg.ai/v2 (scenario-based). Validated against
-# services/artifacts/schema/wdf.schema.202605011755.json.
+# Workload Definition File (WDF) — hf-ide-assistant (Rust runtime)
+# apiVersion wdf.7sg.ai/v2 (scenario-based).
 #
-# NOTES / placeholders to review before use:
-#  - This app has no Dockerfile; the platform build step must produce the image
-#    (runtime.image.repository below is a suggested name; registry is left to the build/push).
-#  - autoscaling is pinned to 1 replica: all apps share a local SQLite store
-#    (shared/database/*.db), which is not safe to run multi-replica as-is.
-#  - secret externalRef.key values are placeholder Vault paths — set real ones.
-#  - Proxies to vLLM: schedule on a CUDA GPU node.
+# The application is the Rust `hf-ide-assistant` binary from rust-rewrite.
+# It is built from deploy/Dockerfile.rust, which declares no CMD, so every
+# deployed scenario that builds the image must declare runtime.command.
+#
+# Profile data: profile_data/scenarios.profile.jsonl. API_KEY (secret
+# ide-api-key) authenticates IDE clients. rke2-gpu deploys vLLM first, then
+# the Rust ide-api; the model endpoint is injected through
+# models[].serving.endpointEnv.
 apiVersion: wdf.7sg.ai/v2
 kind: WorkloadDefinition
 metadata:
   name: hf-ide-assistant
-  version: 1.0.0
-  description: HuggingFace IDE assistant (OpenAI API). Routes to vLLM backends; Switchyard uses separate vLLM instances per tier.
+  version: 1.2.0
+  description: Rust HuggingFace IDE assistant (OpenAI API). rke2-gpu deploys vLLM then the Rust ide-api on cell2.
   tags:
     env: dev
 source:
   repo: https://github.com/7sg-ai/model-serving
-  branch: main
+  branch: rust-rewrite
   path: hf-ide-assistant
 security:
   policies:
     secretsInEnvAllowed: true
 secrets:
-  provider: external-secrets
+  provider: sherpa-vault
   secretRefs:
   - name: ide-api-key
     injectAs: env
     envVar: API_KEY
-    externalRef:
-      provider: vault
-      key: secret/model-serving/hf-ide-assistant/api-key
+    source_type: internal_value
+    internalRef: ide-api-key
 scenarios:
   native:
     description: Local single-node container host (matches the repo's local-first setup).
@@ -128,4 +127,128 @@ scenarios:
         region: eastus2
         namespace: hf-ide-assistant
       components:
+      - ide-api
+
+  - name: rke2-gpu
+    description: RKE2 GPU node in platform-sherpa-navaneet. vLLM Deployment first, then the Rust ide-api on port 8081.
+    evaluation:
+      judge:
+        prompt_version: gpu-synthetic-goldens.v1
+        prompt: >
+          Score structure and intent, not string equality. Goldens are synthetic
+          multi-turn coding templates (plan, implement, tests, review notes), not
+          verbatim answers. Judge the assistant's last reply against the last user
+          turn: it PASSES when it addresses that turn's intent (plan, code, tests,
+          or review) with plausible structure. Extra correct detail is fine. Fail
+          only on empty/refusal answers or a clearly unrelated topic.
+      sla:
+        semantic_quality_min: 0.6
+        accepted_answer_rate_min_pct: 60
+      gate_enabled: false
+    models:
+    - model: Qwen/Qwen2.5-Coder-7B-Instruct
+      minReplicaCount: 1
+      maxReplicaCount: 2
+      serving:
+        provider: rke2
+        endpointEnv: VLLM_API_URL
+    topology:
+      components:
+      - name: vllm
+        role: custom
+        runtime:
+          platform: kubernetes
+          regions:
+          - cell2
+          image:
+            repository: vllm/vllm-openai
+            tag: latest
+          resources:
+            cpu: '4'
+            memory: 32Gi
+            gpu:
+              count: 1
+              type: RTX6000
+          autoscaling:
+            minReplicas: 1
+            maxReplicas: 2
+            policy:
+              metric: cpu
+              target: 70
+          env:
+          - name: HF_MODEL_NAME
+            value: Qwen/Qwen2.5-Coder-7B-Instruct
+        endpoints:
+        - name: http
+          port: 8000
+          exposure: internal
+          protocol: http
+          path: /v1
+      - name: ide-api
+        role: api
+        runtime:
+          platform: kubernetes
+          regions:
+          - cell2
+          image:
+            repository: model-serving/hf-ide-assistant
+            tag: latest
+            context: .
+            dockerfile: deploy/Dockerfile.rust
+          command:
+          - hf-ide-assistant
+          workingDir: /app/hf-ide-assistant
+          resources:
+            cpu: '2'
+            memory: 4Gi
+          autoscaling:
+            minReplicas: 1
+            maxReplicas: 1
+            policy:
+              metric: cpu
+              target: 70
+          env:
+          - name: VLLM_API_URL
+            value: http://vllm.platform-sherpa-navaneet.svc:8000/v1/chat/completions
+          - name: BACKEND_URLS
+            value: http://vllm.platform-sherpa-navaneet.svc:8000/v1/chat/completions
+          - name: HF_MODEL_NAME
+            value: Qwen/Qwen2.5-Coder-7B-Instruct
+          - name: LOAD_MODEL_WEIGHTS
+            value: 'false'
+          - name: AUTO_DEPLOY_MODEL
+            value: 'false'
+          - name: HOST
+            value: 0.0.0.0
+          - name: PORT
+            value: '8081'
+          - name: MAX_TOKENS
+            value: '32768'
+          - name: TEMPERATURE
+            value: '0.3'
+          - name: CONTEXT_WINDOW
+            value: '1048576'
+          - name: GOOGLE_GENAI_USE_VERTEXAI
+            value: 'false'
+          envFromSecretRefs:
+          - ide-api-key
+        endpoints:
+        - name: http
+          port: 8081
+          exposure: public
+          protocol: http
+          path: /v1
+    deployments:
+    - name: cell2
+      target:
+        provider: onprem
+        region: cell2
+        cluster: dev-cluster-cell2
+        namespace: platform-sherpa-navaneet
+        context: navaneet-dev
+        endpoint: https://217.18.55.193:6443
+        tdfRef: model-serving-rke2-navaneet
+        credentialRef: navaneet-dev-kubeconfig
+      components:
+      - vllm
       - ide-api
