@@ -20,14 +20,30 @@ ResolveFn = Callable[[Optional[str], bool], Optional[str]]
 _ERROR = object()
 
 
-def anthropic_api_key(req, expected: str) -> bool:
-    """Accept x-api-key (Anthropic) or Authorization: Bearer (OpenAI)."""
-    token = req.headers.get("x-api-key") or ""
+def extract_api_key(req) -> str:
+    """Extract API key from x-api-key (Anthropic) or Authorization: Bearer (OpenAI)."""
+    token = (req.headers.get("x-api-key") or "").strip()
     if not token:
         auth = req.headers.get("Authorization") or ""
         if auth.startswith("Bearer "):
-            token = auth[7:]
-    return bool(expected) and token == expected
+            token = auth[7:].strip()
+    return token
+
+
+def anthropic_api_key(
+    req,
+    expected: str,
+    validator: Optional[Callable[[str], bool]] = None,
+) -> bool:
+    """Accept x-api-key (Anthropic) or Authorization: Bearer (OpenAI)."""
+    token = extract_api_key(req)
+    if not token:
+        return False
+    if expected and token == expected:
+        return True
+    if validator is not None:
+        return bool(validator(token))
+    return False
 
 
 def apply_model_hint(body: Dict[str, Any], resolve_hint: Optional[ResolveFn]) -> str:

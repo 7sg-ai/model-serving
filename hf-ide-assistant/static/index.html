@@ -1,0 +1,81 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>HuggingFace IDE Assistant - API Keys</title>
+    <link rel="stylesheet" href="style.css">
+</head>
+<body>
+    <div id="auth-container" class="container">
+        <h1>🤗 HuggingFace IDE Assistant</h1>
+        <p class="subtitle">Sign in or continue as guest to generate API keys for Cline, Cursor, or Continue.</p>
+        <div id="auth-tabs">
+            <button class="tab-btn active" onclick="showTab('login', event)">Login</button>
+            <button class="tab-btn" onclick="showTab('register', event)">Register</button>
+            <button class="tab-btn" onclick="showTab('guest', event)">Guest (1-hr Key)</button>
+        </div>
+
+        <div id="login-tab" class="tab-content active">
+            <h2>Login</h2>
+            <input type="text" id="login-username" placeholder="Username">
+            <input type="password" id="login-password" placeholder="Password">
+            <button onclick="login()">Login</button>
+        </div>
+
+        <div id="register-tab" class="tab-content">
+            <h2>Register</h2>
+            <input type="text" id="register-username" placeholder="Username">
+            <input type="password" id="register-password" placeholder="Password (min 6 characters)">
+            <input type="password" id="register-confirm" placeholder="Confirm Password">
+            <button onclick="register()">Register</button>
+        </div>
+
+        <div id="guest-tab" class="tab-content">
+            <h2>Continue as Guest</h2>
+            <p class="guest-note">Generate a temporary <strong>1-hour API key</strong> without creating an account.</p>
+            <button onclick="guestLogin()">Continue as Guest (1-hr API Key)</button>
+        </div>
+
+        <div id="auth-message"></div>
+    </div>
+
+    <div id="keys-container" class="container" style="display: none;">
+        <div class="header">
+            <h1>🤗 HuggingFace IDE Assistant</h1>
+            <div class="user-info">
+                <span id="username-display"></span>
+                <button class="logout-btn" onclick="logout()">Logout</button>
+            </div>
+        </div>
+
+        <div class="endpoint-box">
+            <div class="endpoint-row">
+                <div>
+                    <span class="endpoint-label">OpenAI Base URL</span>
+                    <code id="base-url-display"></code>
+                </div>
+                <button class="secondary-btn" onclick="copyBaseUrl()">Copy URL</button>
+            </div>
+        </div>
+
+        <div class="generate-section">
+            <h2>🔑 Generate API Key</h2>
+            <p id="key-mode-hint" class="hint-text"></p>
+            <div class="generate-controls">
+                <input type="text" id="key-label" placeholder="Key label (optional, e.g. Cline / Cursor)">
+                <button id="generate-btn" onclick="generateApiKey()">Generate API Key</button>
+            </div>
+        </div>
+
+        <div id="keys-message"></div>
+
+        <div class="keys-section">
+            <h2>Your API Keys</h2>
+            <div id="keys-list"></div>
+        </div>
+    </div>
+
+    <script src="app.js"></script>
+</body>
+</html>

@@ -16,7 +16,7 @@ from typing import Any, Dict, List, Optional, Tuple
 # Add parent directory to path for shared modules
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from shared.auth import AuthManager
+from shared.auth import AuthManager, register_ide_ui_routes
 from shared.database import ChatHistory
 from shared.cache import (
     ConversationMemory,
@@ -65,7 +65,7 @@ from shared.switchyard import (
 
 
 app = Flask(__name__)
-CORS(app)
+CORS(app, supports_credentials=True)
 
 # Multi-node / cluster configuration
 MN_CFG = get_multinode_config(default_port=8081, app_name="hf-ide-assistant")
@@ -252,7 +252,19 @@ def verify_api_key(req):
     """Verify API key from Authorization: Bearer or Anthropic x-api-key."""
     from shared.backends.anthropic_flask import anthropic_api_key
 
-    return anthropic_api_key(req, API_KEY)
+    return anthropic_api_key(
+        req, API_KEY, validator=auth_manager.validate_api_key
+    )
+
+
+STATIC_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
+register_ide_ui_routes(
+    app,
+    auth_manager,
+    STATIC_DIR,
+    key_prefix="sk-hf",
+    default_model=MODEL_NAME,
+)
 
 
 def ensure_system_message(messages):

@@ -19,7 +19,7 @@ from datetime import datetime
 # Add parent directory to path for shared modules
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from shared.auth import AuthManager
+from shared.auth import AuthManager, register_ide_ui_routes
 from shared.database import ChatHistory
 from shared.cache import ResponseCache, ConversationMemory
 from shared.backends import (
@@ -62,7 +62,7 @@ from shared.switchyard import (
 
 
 app = Flask(__name__)
-CORS(app)
+CORS(app, supports_credentials=True)
 
 # Multi-node / cluster configuration
 MN_CFG = get_multinode_config(default_port=8080, app_name="nim-ide-assistant")
@@ -180,7 +180,19 @@ if SY_CFG.enabled and SY_CFG.routes_toml_path:
 
 def verify_api_key(req):
     """Verify API key from Authorization: Bearer or Anthropic x-api-key."""
-    return anthropic_api_key(req, API_KEY)
+    return anthropic_api_key(
+        req, API_KEY, validator=auth_manager.validate_api_key
+    )
+
+
+STATIC_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
+register_ide_ui_routes(
+    app,
+    auth_manager,
+    STATIC_DIR,
+    key_prefix="sk-nim",
+    default_model=MODEL_NAME,
+)
 
 
 def ensure_system_message(messages):
