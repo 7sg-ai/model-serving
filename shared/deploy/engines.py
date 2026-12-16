@@ -27,7 +27,7 @@ SGLANG_IMAGE = "lmsysorg/sglang:latest-runtime"
 SGLANG_CONTAINER_PORT = 30000
 
 # Catalog NIM (weights baked into a model-specific image).
-NIM_CATALOG_IMAGE = "nvcr.io/nim/meta/llama-3.1-8b-instruct:latest"
+NIM_CATALOG_IMAGE = ""
 # Generic NIM images that serve a model supplied at runtime.
 NIM_VLLM_MODEL_FREE_IMAGE = "nvcr.io/nim/nvidia/vllm-model-free-nim:latest"
 NIM_SGLANG_MODEL_FREE_IMAGE = "nvcr.io/nim/nvidia/sglang-model-free-nim:latest"
@@ -80,7 +80,7 @@ def served_model_name(model_id: str, explicit: str = "") -> str:
     return name
 
 
-def default_image(engine: str) -> str:
+def default_image(engine: str, model_id: str = "") -> str:
     engine = normalize_engine(engine)
     if engine == "sglang":
         return os.getenv("SGLANG_IMAGE", SGLANG_IMAGE).strip() or SGLANG_IMAGE
@@ -95,17 +95,20 @@ def default_image(engine: str) -> str:
         return NIM_SGLANG_MODEL_FREE_IMAGE
     if backend in ("vllm", "model-free", "modelfree", "model_free"):
         return NIM_VLLM_MODEL_FREE_IMAGE
+    mid = (model_id or default_model_id("nim")).strip()
+    if mid:
+        return f"nvcr.io/nim/{mid}:latest"
     return NIM_CATALOG_IMAGE
 
 
 def default_model_id(engine: str) -> str:
     engine = normalize_engine(engine)
     if engine == "nim":
-        return os.getenv("NIM_MODEL_NAME", "meta/llama-3.1-8b-instruct")
+        return os.getenv("NIM_MODEL_NAME", "").strip()
     return os.getenv(
         "SGLANG_MODEL" if engine == "sglang" else "VLLM_MODEL",
-        os.getenv("HF_MODEL_NAME", "meta-llama/Llama-3.1-8B-Instruct"),
-    )
+        os.getenv("HF_MODEL_NAME", ""),
+    ).strip()
 
 
 def default_port(engine: str, fallback: int = 8000) -> int:

@@ -25,8 +25,8 @@ WEB = get_web_access_tool("hf-streamlit-chat")
 ENRICH = get_web_enricher("hf-streamlit-chat")
 
 DEFAULT_MODEL_NAME = os.getenv(
-    "HF_MODEL_NAME", os.getenv("VLLM_MODEL", "meta-llama/Llama-3.1-8B-Instruct")
-)
+    "HF_MODEL_NAME", os.getenv("VLLM_MODEL", "")
+).strip()
 DEFAULT_TEMPERATURE = float(os.getenv("TEMPERATURE", "0.7"))
 DEFAULT_MAX_TOKENS = int(os.getenv("MAX_TOKENS", "1024"))
 VLLM_API_KEY = os.getenv("VLLM_API_KEY", os.getenv("OPENAI_API_KEY", ""))

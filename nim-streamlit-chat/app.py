@@ -21,7 +21,7 @@ WEB = get_web_access_tool("nim-streamlit-chat")
 ENRICH = get_web_enricher("nim-streamlit-chat")
 
 NIM_API_URL = os.getenv("NIM_API_URL", "http://localhost:8000/v1/chat/completions")
-DEFAULT_MODEL_NAME = os.getenv("NIM_MODEL_NAME", "meta/llama-3.1-8b-instruct")
+DEFAULT_MODEL_NAME = os.getenv("NIM_MODEL_NAME", "").strip()
 DEFAULT_TEMPERATURE = float(os.getenv("TEMPERATURE", "0.7"))
 DEFAULT_MAX_TOKENS = int(os.getenv("MAX_TOKENS", "1024"))
 

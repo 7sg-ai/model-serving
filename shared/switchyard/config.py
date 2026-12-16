@@ -714,21 +714,25 @@ def load_switchyard_config(
     models_json = os.getenv("SWITCHYARD_MODELS", "").strip()
 
     file_data: Dict[str, Any] = {}
-    if config_path and os.path.isfile(os.path.expanduser(config_path)):
-        try:
-            file_data = _load_config_file(config_path)
-        except Exception as exc:
-            logger.warning("Failed to load SWITCHYARD_CONFIG=%s: %s", config_path, exc)
+    if config_path:
+        expanded = os.path.expanduser(config_path)
+        if not os.path.isfile(expanded):
+            raise FileNotFoundError(
+                f"Model configuration file not found: {config_path}"
+            )
+        file_data = _load_config_file(expanded)
+    else:
+        for candidate in ("models.json", "switchyard-models.json"):
+            if os.path.isfile(candidate):
+                file_data = _load_config_file(candidate)
+                break
 
     if models_json:
-        try:
-            parsed = json.loads(models_json)
-            if isinstance(parsed, list):
-                file_data = {**file_data, "models": parsed}
-            elif isinstance(parsed, dict):
-                file_data = {**file_data, **parsed}
-        except json.JSONDecodeError as exc:
-            logger.warning("Invalid SWITCHYARD_MODELS JSON: %s", exc)
+        parsed = json.loads(models_json)
+        if isinstance(parsed, list):
+            file_data = {**file_data, "models": parsed}
+        elif isinstance(parsed, dict):
+            file_data = {**file_data, **parsed}
 
     convenience = _models_from_convenience_env()
     if convenience and "models" not in file_data:
@@ -765,8 +769,8 @@ def load_switchyard_config(
         if isinstance(m, dict)
     ]
 
-    # If enabled but no models, synthesize from legacy single-model env
-    if enabled and not models and default_model_id:
+    # If no models from config file, synthesize from single-model env when provided
+    if not models and default_model_id:
         dep = DeploymentParams()
         if default_backend_url:
             dep.backend_urls = [default_backend_url.rstrip("/")]
@@ -778,6 +782,13 @@ def load_switchyard_config(
                 deployment=dep,
             )
         ]
+
+    if not models and not external:
+        raise FileNotFoundError(
+            "No model configuration found: provide a valid config file via SWITCHYARD_CONFIG "
+            "(or models.json / switchyard-models.json) or set the model environment variable "
+            "(HF_MODEL_NAME / VLLM_MODEL / NIM_MODEL_NAME)."
+        )
 
     esc_raw = file_data.get("escalation") if isinstance(file_data.get("escalation"), dict) else {}
     escalation = _escalation_from_dict(esc_raw)

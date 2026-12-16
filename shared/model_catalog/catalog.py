@@ -57,18 +57,12 @@ def load_app_models(
         owned_by=owned_by,
     )
 
-    if not cfg.models and default_model_id:
-        dep = DeploymentParams()
-        if default_backend_url:
-            dep.backend_urls = [default_backend_url.rstrip("/")]
-        cfg.models = [
-            ModelSpec(
-                name="default",
-                id=default_model_id,
-                role="weak",
-                deployment=dep,
-            )
-        ]
+    if not cfg.models and not cfg.external_url:
+        raise FileNotFoundError(
+            "No model configuration found: provide a valid config file via SWITCHYARD_CONFIG "
+            "(or models.json / switchyard-models.json) or set the model environment variable "
+            "(HF_MODEL_NAME / VLLM_MODEL / NIM_MODEL_NAME)."
+        )
 
     if cfg.models and not cfg.enabled:
         explicit = os.getenv("SWITCHYARD_ENABLED", "").strip()

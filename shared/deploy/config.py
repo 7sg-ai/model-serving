@@ -172,7 +172,7 @@ def load_deploy_config(
         )
 
     model = (model_id or "").strip() or default_model_id(engine)
-    resolved_image = (image or "").strip() or default_image(engine)
+    resolved_image = (image or "").strip() or default_image(engine, model_id=model)
     resolved_port = (
         int(port_base) if port_base is not None else default_port(engine, existing_hint_port)
     )

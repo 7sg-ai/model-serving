@@ -13,8 +13,8 @@ apiVersion: wdf.7sg.ai/v2
 kind: WorkloadDefinition
 metadata:
   name: hf-ide-assistant
-  version: 1.1.0
-  description: HuggingFace IDE assistant (OpenAI API). rke2-gpu deploys a vLLM server and the API onto the cell2 GPU node.
+  version: 1.1.1
+  description: HuggingFace IDE assistant (OpenAI API + Web UI for API key management). rke2-gpu deploys a vLLM server and the API onto the cell2 GPU node.
   tags:
     env: dev
 source:
@@ -73,6 +73,16 @@ scenarios:
           exposure: public
           protocol: http
           path: /v1
+        - name: ui
+          port: 8081
+          exposure: public
+          protocol: http
+          path: /
+        - name: api
+          port: 8081
+          exposure: public
+          protocol: http
+          path: /api
     deployments:
     - name: local
       target:
@@ -121,6 +131,16 @@ scenarios:
           exposure: public
           protocol: http
           path: /v1
+        - name: ui
+          port: 8081
+          exposure: public
+          protocol: http
+          path: /
+        - name: api
+          port: 8081
+          exposure: public
+          protocol: http
+          path: /api
     deployments:
     - name: azure-east
       target:
@@ -227,6 +247,16 @@ scenarios:
           exposure: public
           protocol: http
           path: /v1
+        - name: ui
+          port: 8081
+          exposure: public
+          protocol: http
+          path: /
+        - name: api
+          port: 8081
+          exposure: public
+          protocol: http
+          path: /api
     deployments:
     - name: cell2
       target:

@@ -63,7 +63,9 @@ def main() -> None:
     else:
         replicas = max(1, env_int("VLLM_REPLICA_COUNT", env_int("REPLICA_COUNT", 1)))
 
-    model = os.getenv("VLLM_MODEL", os.getenv("HF_MODEL_NAME", "meta-llama/Llama-3.1-8B-Instruct"))
+    model = os.getenv("VLLM_MODEL", os.getenv("HF_MODEL_NAME", "")).strip()
+    if not model:
+        raise SystemExit("VLLM_MODEL or HF_MODEL_NAME must be set.")
     image = os.getenv("VLLM_IMAGE", "vllm/vllm-openai:latest")
     max_model_len = env_int("VLLM_MAX_MODEL_LEN", 8192)
     port = env_int("VLLM_PORT", 8000)
@@ -186,7 +188,7 @@ def main() -> None:
                 "HF_MODEL_NAME": model,
                 "HOST": "0.0.0.0",
                 "PORT": "8081",
-                "API_KEY": os.getenv("API_KEY", "hf-coding-assistant-key"),
+                "API_KEY": os.getenv("API_KEY", ""),
                 "TENSOR_PARALLEL_SIZE": str(tp),
             },
             "ports": ["8081:8081"],

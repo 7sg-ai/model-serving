@@ -71,10 +71,8 @@ CLUSTER = ClusterInfo(MN_CFG, app_name="nim-ide-assistant")
 
 # Configuration
 NIM_API_URL = os.getenv("NIM_API_URL", "http://localhost:8000/v1/chat/completions")
-# Default: tool-capable coding model (Qwen2.5-Coder NIM) so Cline/Cursor tool loops work
-MODEL_NAME = os.getenv("NIM_MODEL_NAME", "qwen/qwen2.5-coder-32b-instruct")
-warn_if_not_tool_capable(MODEL_NAME, app_name="nim-ide-assistant")
-API_KEY = os.getenv("API_KEY", "nim-coding-assistant-key")
+MODEL_NAME = os.getenv("NIM_MODEL_NAME", "").strip()
+API_KEY = os.getenv("API_KEY", "")
 # Multi-model deploy happens after Switchyard config is loaded (see below).
 
 
@@ -119,6 +117,13 @@ SY_CFG = get_switchyard_config(
     owned_by="nim-switchyard",
     reload=True,
 )
+if not MODEL_NAME and SY_CFG.default_model() is not None:
+    MODEL_NAME = SY_CFG.default_model().id
+if not MODEL_NAME and not SY_CFG.external_url:
+    raise RuntimeError(
+        "No model configured for nim-ide-assistant: set SWITCHYARD_CONFIG or NIM_MODEL_NAME."
+    )
+warn_if_not_tool_capable(MODEL_NAME, app_name="nim-ide-assistant")
 # Deploy every Switchyard tier (and default model) in parallel when needed.
 _deploy_specs = list(SY_CFG.models) if SY_CFG.models else []
 if not _deploy_specs:
@@ -502,11 +507,14 @@ def anthropic_messages():
 
 def _unwrap_chat(openai_body):
     """Run the OpenAI handler and return a dict or a tagged stream response."""
+    from shared.backends.anthropic_flask import extract_api_key
+
+    caller_key = extract_api_key(request) or API_KEY
     with app.test_request_context(
         "/v1/chat/completions",
         method="POST",
         json=openai_body,
-        headers={"Authorization": f"Bearer {API_KEY}"},
+        headers={"Authorization": f"Bearer {caller_key}"},
     ):
         result = chat_completions()
     response, status = result if isinstance(result, tuple) else (result, getattr(result, "status_code", 200))

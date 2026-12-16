@@ -77,10 +77,9 @@ os.environ.setdefault("LOAD_MODEL_WEIGHTS", "false")
 
 # Configuration
 MODEL_NAME = os.getenv(
-    "HF_MODEL_NAME", os.getenv("VLLM_MODEL", "Qwen/Qwen2.5-Coder-32B-Instruct")
-)
-warn_if_not_tool_capable(MODEL_NAME, app_name="hf-ide-assistant")
-API_KEY = os.getenv("API_KEY", "hf-coding-assistant-key")
+    "HF_MODEL_NAME", os.getenv("VLLM_MODEL", "")
+).strip()
+API_KEY = os.getenv("API_KEY", "")
 VLLM_API_KEY = os.getenv("VLLM_API_KEY", os.getenv("OPENAI_API_KEY", ""))
 REQUEST_TIMEOUT = float(os.getenv("VLLM_TIMEOUT", os.getenv("REQUEST_TIMEOUT", "300")))
 
@@ -105,17 +104,10 @@ CODING_SYSTEM_PROMPT = (
 
 auth_manager = AuthManager()
 chat_history = ChatHistory()
-response_cache = build_response_cache_for_model(
-    MODEL_NAME,
-    max_size=CACHE_MAX_SIZE,
-    ttl_seconds=CACHE_TTL_SECONDS,
-    enabled=CACHE_ENABLED,
-)
 conversation_memory = ConversationMemory(
     context_window=CONTEXT_WINDOW,
     max_conversations=MEMORY_MAX_CONVERSATIONS,
 )
-USING_MOONSHOT = is_moonshot_model(MODEL_NAME)
 
 PLACEMENT = get_model_placement(replica_backends=MN_CFG.backend_urls)
 
@@ -145,6 +137,20 @@ SY_CFG = get_switchyard_config(
     owned_by="hf-switchyard",
     reload=True,
 )
+if not MODEL_NAME and SY_CFG.default_model() is not None:
+    MODEL_NAME = SY_CFG.default_model().id
+if not MODEL_NAME and not SY_CFG.external_url:
+    raise RuntimeError(
+        "No model configured for hf-ide-assistant: set SWITCHYARD_CONFIG or HF_MODEL_NAME / VLLM_MODEL."
+    )
+warn_if_not_tool_capable(MODEL_NAME, app_name="hf-ide-assistant")
+response_cache = build_response_cache_for_model(
+    MODEL_NAME,
+    max_size=CACHE_MAX_SIZE,
+    ttl_seconds=CACHE_TTL_SECONDS,
+    enabled=CACHE_ENABLED,
+)
+USING_MOONSHOT = is_moonshot_model(MODEL_NAME)
 _force_remote_switchyard_models(SY_CFG)
 
 _deploy_specs = list(SY_CFG.models) if SY_CFG.models else []
@@ -574,11 +580,14 @@ def anthropic_messages():
 
 
 def _unwrap_chat(openai_body):
+    from shared.backends.anthropic_flask import extract_api_key
+
+    caller_key = extract_api_key(request) or API_KEY
     with app.test_request_context(
         "/v1/chat/completions",
         method="POST",
         json=openai_body,
-        headers={"Authorization": f"Bearer {API_KEY}"},
+        headers={"Authorization": f"Bearer {caller_key}"},
     ):
         result = chat_completions()
     response, status = result if isinstance(result, tuple) else (result, getattr(result, "status_code", 200))
