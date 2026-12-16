@@ -13,7 +13,7 @@ apiVersion: wdf.7sg.ai/v2
 kind: WorkloadDefinition
 metadata:
   name: hf-ide-assistant
-  version: 1.1.1
+  version: 1.1.2
   description: HuggingFace IDE assistant (OpenAI API + Web UI for API key management). rke2-gpu deploys a vLLM server and the API onto the cell2 GPU node.
   tags:
     env: dev
@@ -73,12 +73,72 @@ scenarios:
           exposure: public
           protocol: http
           path: /v1
-        - name: ui
+      - name: ide-ui
+        role: ui
+        runtime:
+          platform: container-platform
+          regions:
+          - local
+          image:
+            repository: model-serving/hf-ide-assistant
+            tag: latest
+          resources:
+            cpu: '4'
+            memory: 16Gi
+          autoscaling:
+            minReplicas: 1
+            maxReplicas: 1
+            policy:
+              metric: cpu
+              target: 70
+          env:
+          - name: HF_MODEL_NAME
+            value: microsoft/DialoGPT-medium
+          - name: MAX_TOKENS
+            value: '2048'
+          - name: TEMPERATURE
+            value: '0.7'
+          - name: CONTEXT_WINDOW
+            value: '4096'
+          envFromSecretRefs:
+          - ide-api-key
+        endpoints:
+        - name: http
           port: 8081
           exposure: public
           protocol: http
           path: /
-        - name: api
+      - name: ide-keys-api
+        role: api
+        runtime:
+          platform: container-platform
+          regions:
+          - local
+          image:
+            repository: model-serving/hf-ide-assistant
+            tag: latest
+          resources:
+            cpu: '4'
+            memory: 16Gi
+          autoscaling:
+            minReplicas: 1
+            maxReplicas: 1
+            policy:
+              metric: cpu
+              target: 70
+          env:
+          - name: HF_MODEL_NAME
+            value: microsoft/DialoGPT-medium
+          - name: MAX_TOKENS
+            value: '2048'
+          - name: TEMPERATURE
+            value: '0.7'
+          - name: CONTEXT_WINDOW
+            value: '4096'
+          envFromSecretRefs:
+          - ide-api-key
+        endpoints:
+        - name: http
           port: 8081
           exposure: public
           protocol: http
@@ -91,6 +151,8 @@ scenarios:
         namespace: model-serving
       components:
       - ide-api
+      - ide-ui
+      - ide-keys-api
   alternates:
   - name: azure-kubernetes
     description: Scale-out on an AKS GPU node pool.
@@ -131,12 +193,72 @@ scenarios:
           exposure: public
           protocol: http
           path: /v1
-        - name: ui
+      - name: ide-ui
+        role: ui
+        runtime:
+          platform: kubernetes
+          regions:
+          - eastus2
+          image:
+            repository: model-serving/hf-ide-assistant
+            tag: latest
+          resources:
+            cpu: '4'
+            memory: 16Gi
+          autoscaling:
+            minReplicas: 1
+            maxReplicas: 1
+            policy:
+              metric: cpu
+              target: 70
+          env:
+          - name: HF_MODEL_NAME
+            value: microsoft/DialoGPT-medium
+          - name: MAX_TOKENS
+            value: '2048'
+          - name: TEMPERATURE
+            value: '0.7'
+          - name: CONTEXT_WINDOW
+            value: '4096'
+          envFromSecretRefs:
+          - ide-api-key
+        endpoints:
+        - name: http
           port: 8081
           exposure: public
           protocol: http
           path: /
-        - name: api
+      - name: ide-keys-api
+        role: api
+        runtime:
+          platform: kubernetes
+          regions:
+          - eastus2
+          image:
+            repository: model-serving/hf-ide-assistant
+            tag: latest
+          resources:
+            cpu: '4'
+            memory: 16Gi
+          autoscaling:
+            minReplicas: 1
+            maxReplicas: 1
+            policy:
+              metric: cpu
+              target: 70
+          env:
+          - name: HF_MODEL_NAME
+            value: microsoft/DialoGPT-medium
+          - name: MAX_TOKENS
+            value: '2048'
+          - name: TEMPERATURE
+            value: '0.7'
+          - name: CONTEXT_WINDOW
+            value: '4096'
+          envFromSecretRefs:
+          - ide-api-key
+        endpoints:
+        - name: http
           port: 8081
           exposure: public
           protocol: http
@@ -149,6 +271,8 @@ scenarios:
         namespace: hf-ide-assistant
       components:
       - ide-api
+      - ide-ui
+      - ide-keys-api
   - name: rke2-gpu
     description: RKE2 GPU node in platform-sherpa-navaneet. vLLM Deployment, then the IDE API on port 8081. Not a NIM attach.
     evaluation:
@@ -247,12 +371,88 @@ scenarios:
           exposure: public
           protocol: http
           path: /v1
-        - name: ui
+      - name: ide-ui
+        role: ui
+        runtime:
+          platform: kubernetes
+          regions:
+          - cell2
+          image:
+            repository: model-serving/hf-ide-assistant
+            tag: latest
+            context: .
+            dockerfile: deploy/Dockerfile.python
+          resources:
+            cpu: '2'
+            memory: 4Gi
+          autoscaling:
+            minReplicas: 1
+            maxReplicas: 1
+            policy:
+              metric: cpu
+              target: 70
+          env:
+          - name: VLLM_API_URL
+            value: http://vllm.platform-sherpa-navaneet.svc:8000/v1/chat/completions
+          - name: HF_MODEL_NAME
+            value: moonshotai/Kimi-K3
+          - name: LOAD_MODEL_WEIGHTS
+            value: 'false'
+          - name: AUTO_DEPLOY_MODEL
+            value: 'false'
+          - name: HOST
+            value: 0.0.0.0
+          - name: PORT
+            value: '8081'
+          - name: GOOGLE_GENAI_USE_VERTEXAI
+            value: 'false'
+          envFromSecretRefs:
+          - ide-api-key
+        endpoints:
+        - name: http
           port: 8081
           exposure: public
           protocol: http
           path: /
-        - name: api
+      - name: ide-keys-api
+        role: api
+        runtime:
+          platform: kubernetes
+          regions:
+          - cell2
+          image:
+            repository: model-serving/hf-ide-assistant
+            tag: latest
+            context: .
+            dockerfile: deploy/Dockerfile.python
+          resources:
+            cpu: '2'
+            memory: 4Gi
+          autoscaling:
+            minReplicas: 1
+            maxReplicas: 1
+            policy:
+              metric: cpu
+              target: 70
+          env:
+          - name: VLLM_API_URL
+            value: http://vllm.platform-sherpa-navaneet.svc:8000/v1/chat/completions
+          - name: HF_MODEL_NAME
+            value: moonshotai/Kimi-K3
+          - name: LOAD_MODEL_WEIGHTS
+            value: 'false'
+          - name: AUTO_DEPLOY_MODEL
+            value: 'false'
+          - name: HOST
+            value: 0.0.0.0
+          - name: PORT
+            value: '8081'
+          - name: GOOGLE_GENAI_USE_VERTEXAI
+            value: 'false'
+          envFromSecretRefs:
+          - ide-api-key
+        endpoints:
+        - name: http
           port: 8081
           exposure: public
           protocol: http
@@ -271,3 +471,5 @@ scenarios:
       components:
       - vllm
       - ide-api
+      - ide-ui
+      - ide-keys-api
