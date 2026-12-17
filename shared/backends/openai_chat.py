@@ -120,24 +120,45 @@ def chat_completions(
         raise ValueError("chat_completions: empty url")
 
     from .openai_tools import (
+        apply_prompt_tool_calls_to_completion,
         clamp_max_tokens_for_backend,
         clamped_max_tokens_from_upstream_error,
+        extra_has_tools,
+        inject_prompt_tools_fallback,
+        is_backend_tool_unsupported,
+        is_tool_unsupported_error,
+        record_backend_tool_unsupported,
     )
+
+    original_tools = (extra or {}).get("tools") if isinstance(extra, dict) else None
+    send_messages = messages
+    send_extra = extra
+    if extra_has_tools(extra) and is_backend_tool_unsupported(endpoint):
+        send_messages, send_extra = inject_prompt_tools_fallback(messages, extra)
 
     effective_mt = clamp_max_tokens_for_backend(
-        endpoint, max_tokens, messages, extra
+        endpoint, max_tokens, send_messages, send_extra
     )
 
-    payload: Dict[str, Any] = {
-        "model": model,
-        "messages": messages,
-        "temperature": temperature,
-        "max_tokens": effective_mt,
-        "stream": False,
-    }
-    if extra:
-        payload.update(extra)
-        payload["max_tokens"] = effective_mt
+    def _build_json_payload(
+        msgs: List[Dict[str, Any]],
+        ext: Optional[Dict[str, Any]],
+        mt_val: int,
+    ) -> Dict[str, Any]:
+        body: Dict[str, Any] = {
+            "model": model,
+            "messages": msgs,
+            "temperature": temperature,
+            "max_tokens": mt_val,
+            "stream": False,
+        }
+        if ext:
+            body.update(ext)
+            body["max_tokens"] = mt_val
+            body["stream"] = False
+        return body
+
+    payload = _build_json_payload(send_messages, send_extra, effective_mt)
 
     headers = {"Content-Type": "application/json"}
     key = (api_key or os.getenv("VLLM_API_KEY", os.getenv("OPENAI_API_KEY", ""))).strip()
@@ -149,11 +170,29 @@ def chat_completions(
     try:
         resp.raise_for_status()
     except Exception as exc:
+        if is_tool_unsupported_error(exc=exc) and extra_has_tools(send_extra):
+            record_backend_tool_unsupported(endpoint)
+            send_messages, send_extra = inject_prompt_tools_fallback(messages, extra)
+            effective_mt = clamp_max_tokens_for_backend(
+                endpoint, max_tokens, send_messages, send_extra
+            )
+            payload = _build_json_payload(send_messages, send_extra, effective_mt)
+            resp = http.post(endpoint, json=payload, headers=headers, timeout=timeout)
+            try:
+                resp.raise_for_status()
+            except Exception as fallback_exc:
+                exc = fallback_exc
+            else:
+                data = resp.json()
+                if not isinstance(data, dict):
+                    raise RuntimeError(f"Unexpected response type from {endpoint}: {type(data)}")
+                return apply_prompt_tool_calls_to_completion(data, tools=original_tools)
+
         retry_mt = clamped_max_tokens_from_upstream_error(
             exc,
             effective_mt,
-            messages=messages,
-            extra=extra,
+            messages=send_messages,
+            extra=send_extra,
             backend_key=endpoint,
         )
         if retry_mt is not None and retry_mt < effective_mt:
@@ -171,7 +210,7 @@ def chat_completions(
     data = resp.json()
     if not isinstance(data, dict):
         raise RuntimeError(f"Unexpected response type from {endpoint}: {type(data)}")
-    return data
+    return apply_prompt_tool_calls_to_completion(data, tools=original_tools)
 
 
 class OpenAIChatClient:

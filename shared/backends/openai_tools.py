@@ -40,11 +40,13 @@ _OWNED_BODY_FIELDS = frozenset(
 
 _CONTEXT_ERROR_RE = re.compile(
     r"context length|maximum context|context window|context_length|"
-    r"too many tokens|token limit|max[_ ]tokens|prompt is too long|"
-    r"exceeds the (?:model'?s )?maximum|input is too long|"
+    r"too many tokens|token limit|max[_ ]tokens\s+(?:exceed|must|cannot|is too|limit)|"
+    r"prompt is too long|exceeds the (?:model'?s )?maximum|input is too long|"
     r"requested \d+ tokens|reduce the length",
     re.IGNORECASE,
 )
+
+_PYDANTIC_INPUT_ECHO_RE = re.compile(r",\s*'input'\s*:\s*\{.*\}", re.DOTALL)
 
 _TOOL_UNSUPPORTED_RE = re.compile(
     r"tool use has not been enabled|"
@@ -78,6 +80,28 @@ _PROMPT_TOKENS_ONLY_RE = re.compile(
 # Learned upstream context window per backend endpoint (e.g. when NIM/vLLM/SGLang
 # serves a 32768-token model while the proxy defaults CONTEXT_WINDOW to 1M).
 _BACKEND_CONTEXT_LIMITS: Dict[str, int] = {}
+
+# Learned backends that reject native OpenAI `tools` (e.g. catalog NIM images
+# where tool calling is disabled in the baked profile).
+_BACKEND_TOOL_UNSUPPORTED: set[str] = set()
+
+
+def record_backend_tool_unsupported(backend_key: str) -> None:
+    """Remember that `backend_key` rejects native OpenAI `tools` parameters."""
+    key = (backend_key or "").strip().rstrip("/")
+    if key:
+        _BACKEND_TOOL_UNSUPPORTED.add(key)
+
+
+def is_backend_tool_unsupported(backend_key: str) -> bool:
+    """True when `backend_key` is known to reject native OpenAI `tools`."""
+    key = (backend_key or "").strip().rstrip("/")
+    return bool(key and key in _BACKEND_TOOL_UNSUPPORTED)
+
+
+def clear_backend_tool_unsupported() -> None:
+    """Clear learned tool-unsupported backends (used in tests)."""
+    _BACKEND_TOOL_UNSUPPORTED.clear()
 
 
 def record_backend_context_limit(backend_key: str, max_context: int) -> None:
@@ -369,6 +393,18 @@ def strip_tools_from_extra(extra: Optional[Dict[str, Any]]) -> Optional[Dict[str
     return cleaned or None
 
 
+from .prompt_tools import (  # noqa: E402
+    PROMPT_TOOL_HEADER,
+    apply_prompt_tool_calls_to_completion,
+    build_prompt_tools_instructions,
+    coerce_tool_arguments,
+    inject_prompt_tools_fallback,
+    normalize_tool_specs,
+    parse_prompt_tool_calls_from_text,
+    resolve_tool_name,
+)
+
+
 def apply_ide_tool_nudge(
     messages: List[Dict[str, Any]],
     tools: Any = None,
@@ -444,14 +480,15 @@ def is_context_length_error(
     blob = " ".join(part for part in (message or "", _error_blob(payload)) if part)
     if not blob:
         return False
-    if _CONTEXT_ERROR_RE.search(blob):
+    cleaned_blob = _PYDANTIC_INPUT_ECHO_RE.sub("", blob)
+    if _CONTEXT_ERROR_RE.search(cleaned_blob):
         return True
     if isinstance(payload, dict):
         err = payload.get("error") if isinstance(payload.get("error"), dict) else payload
         code = str((err or {}).get("code") or "")
         if code in ("context_length_exceeded", "context_length_exceeded_error"):
             return True
-    if status == 413 and re.search(r"token|context|length", blob, re.IGNORECASE):
+    if status == 413 and re.search(r"token|context|length", cleaned_blob, re.IGNORECASE):
         return True
     return False
 

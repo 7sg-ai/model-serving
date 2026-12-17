@@ -25,12 +25,16 @@ from shared.cache import ResponseCache, ConversationMemory
 from shared.backends import (
     annotate_model_entry,
     apply_ide_tool_nudge,
+    apply_prompt_tool_calls_to_completion,
     build_passthrough_extra,
     clamp_max_tokens_for_backend,
     clamped_max_tokens_from_upstream_error,
     extra_has_tools,
+    inject_prompt_tools_fallback,
+    is_backend_tool_unsupported,
     is_tool_unsupported_error,
     openai_error_from_upstream,
+    record_backend_tool_unsupported,
     strip_tools_from_extra,
     warn_if_not_tool_capable,
     flask_sse_from_completion,
@@ -281,45 +285,38 @@ def _legacy_upstream_chat(
     `extra` may include tools / tool_choice for IDE agent loops.
     """
     backend = CLUSTER.next_backend() or NIM_API_URL
+    original_tools = (extra or {}).get("tools") if isinstance(extra, dict) else None
     try:
         if stream:
-            try:
-                upstream = post_chat_stream(
-                    backend,
-                    messages,
-                    model=model_name,
-                    temperature=temperature,
-                    max_tokens=max_tokens,
-                    timeout=float(REQUEST_TIMEOUT),
-                    extra=extra,
-                )
-            except Exception as exc:
-                if is_tool_unsupported_error(exc=exc) and extra_has_tools(extra):
-                    upstream = post_chat_stream(
-                        backend,
-                        messages,
-                        model=model_name,
-                        temperature=temperature,
-                        max_tokens=max_tokens,
-                        timeout=float(REQUEST_TIMEOUT),
-                        extra=strip_tools_from_extra(extra),
-                    )
-                else:
-                    raise
+            upstream = post_chat_stream(
+                backend,
+                messages,
+                model=model_name,
+                temperature=temperature,
+                max_tokens=max_tokens,
+                timeout=float(REQUEST_TIMEOUT),
+                extra=extra,
+            )
             CLUSTER.backend_pool.mark_success(backend)
             return upstream
+
+        send_messages = messages
+        send_extra = extra
+        if extra_has_tools(extra) and is_backend_tool_unsupported(backend):
+            send_messages, send_extra = inject_prompt_tools_fallback(messages, extra)
+
         effective_mt = clamp_max_tokens_for_backend(
-            backend, max_tokens, messages, extra
+            backend, max_tokens, send_messages, send_extra
         )
         nim_payload = {
             "model": model_name,
-            "messages": messages,
+            "messages": send_messages,
             "temperature": temperature,
             "max_tokens": effective_mt,
             "stream": False,
         }
-        if extra:
-            nim_payload.update(extra)
+        if send_extra:
+            nim_payload.update(send_extra)
             nim_payload["max_tokens"] = effective_mt
             nim_payload["stream"] = False
         response = requests.post(backend, json=nim_payload, timeout=REQUEST_TIMEOUT)
@@ -329,8 +326,8 @@ def _legacy_upstream_chat(
             retry_mt = clamped_max_tokens_from_upstream_error(
                 exc,
                 effective_mt,
-                messages=messages,
-                extra=extra,
+                messages=send_messages,
+                extra=send_extra,
                 backend_key=backend,
             )
             if retry_mt is not None and retry_mt < effective_mt:
@@ -344,19 +341,23 @@ def _legacy_upstream_chat(
                     exc = retry_exc
                 else:
                     CLUSTER.backend_pool.mark_success(backend)
-                    return response.json()
-            if is_tool_unsupported_error(exc=exc) and extra_has_tools(extra):
+                    return apply_prompt_tool_calls_to_completion(
+                        response.json(), tools=original_tools
+                    )
+            if is_tool_unsupported_error(exc=exc) and extra_has_tools(send_extra):
+                record_backend_tool_unsupported(backend)
+                fb_messages, cleaned = inject_prompt_tools_fallback(messages, extra)
                 fallback_payload = {
                     "model": model_name,
-                    "messages": messages,
+                    "messages": fb_messages,
                     "temperature": temperature,
-                    "max_tokens": nim_payload["max_tokens"],
+                    "max_tokens": clamp_max_tokens_for_backend(
+                        backend, nim_payload["max_tokens"], fb_messages, cleaned
+                    ),
                     "stream": False,
                 }
-                cleaned = strip_tools_from_extra(extra)
                 if cleaned:
                     fallback_payload.update(cleaned)
-                    fallback_payload["max_tokens"] = nim_payload["max_tokens"]
                     fallback_payload["stream"] = False
                 response = requests.post(
                     backend, json=fallback_payload, timeout=REQUEST_TIMEOUT
@@ -367,7 +368,7 @@ def _legacy_upstream_chat(
                     retry_mt2 = clamped_max_tokens_from_upstream_error(
                         fallback_exc,
                         fallback_payload["max_tokens"],
-                        messages=messages,
+                        messages=fb_messages,
                         extra=cleaned,
                         backend_key=backend,
                     )
@@ -382,7 +383,9 @@ def _legacy_upstream_chat(
             else:
                 raise
         CLUSTER.backend_pool.mark_success(backend)
-        return response.json()
+        return apply_prompt_tool_calls_to_completion(
+            response.json(), tools=original_tools
+        )
     except Exception:
         CLUSTER.backend_pool.mark_failure(backend)
         raise

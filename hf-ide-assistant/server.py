@@ -27,8 +27,10 @@ from shared.backends import (
     OpenAIChatClient,
     annotate_model_entry,
     apply_ide_tool_nudge,
+    apply_prompt_tool_calls_to_completion,
     build_passthrough_extra,
     extra_has_tools,
+    inject_prompt_tools_fallback,
     is_tool_unsupported_error,
     openai_error_from_upstream,
     strip_tools_from_extra,
@@ -323,12 +325,16 @@ def generate_response(messages, max_tokens, temperature, model_id=None, extra=No
         )
     except Exception as exc:
         if is_tool_unsupported_error(exc=exc) and extra_has_tools(extra):
+            fb_msgs, fb_extra = inject_prompt_tools_fallback(messages, extra)
             data, text = VLLM_CLIENT.chat(
-                messages,
+                fb_msgs,
                 model=model_id or MODEL_NAME,
                 temperature=temperature,
                 max_tokens=max_tokens,
-                extra=strip_tools_from_extra(extra),
+                extra=fb_extra,
+            )
+            data = apply_prompt_tool_calls_to_completion(
+                data, tools=(extra or {}).get("tools")
             )
         else:
             raise
@@ -495,31 +501,16 @@ def chat_completions():
                     "(BACKEND_URLS / VLLM_API_URL empty or all cooling down)"
                 )
             try:
-                try:
-                    upstream = post_chat_stream(
-                        backend,
-                        messages,
-                        model=requested_model or MODEL_NAME,
-                        temperature=temperature,
-                        max_tokens=max_tokens,
-                        api_key=VLLM_API_KEY,
-                        timeout=float(REQUEST_TIMEOUT),
-                        extra=passthrough_extra or None,
-                    )
-                except Exception as exc:
-                    if is_tool_unsupported_error(exc=exc) and extra_has_tools(passthrough_extra):
-                        upstream = post_chat_stream(
-                            backend,
-                            messages,
-                            model=requested_model or MODEL_NAME,
-                            temperature=temperature,
-                            max_tokens=max_tokens,
-                            api_key=VLLM_API_KEY,
-                            timeout=float(REQUEST_TIMEOUT),
-                            extra=strip_tools_from_extra(passthrough_extra),
-                        )
-                    else:
-                        raise
+                upstream = post_chat_stream(
+                    backend,
+                    messages,
+                    model=requested_model or MODEL_NAME,
+                    temperature=temperature,
+                    max_tokens=max_tokens,
+                    api_key=VLLM_API_KEY,
+                    timeout=float(REQUEST_TIMEOUT),
+                    extra=passthrough_extra or None,
+                )
                 CLUSTER.backend_pool.mark_success(backend)
             except Exception:
                 CLUSTER.backend_pool.mark_failure(backend)

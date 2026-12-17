@@ -75,6 +75,7 @@ def post_chat_stream(
     extra: Optional[Dict[str, Any]] = None,
     session: Optional[requests.Session] = None,
     headers: Optional[Dict[str, str]] = None,
+    allow_prompt_tool_fallback: bool = True,
 ) -> requests.Response:
     """
     POST chat/completions with stream=true. Returns an open streaming Response.
@@ -87,23 +88,46 @@ def post_chat_stream(
     from .openai_tools import (
         clamp_max_tokens_for_backend,
         clamped_max_tokens_from_upstream_error,
+        extra_has_tools,
+        inject_prompt_tools_fallback,
+        is_backend_tool_unsupported,
+        is_tool_unsupported_error,
+        record_backend_tool_unsupported,
     )
+
+    original_tools = (extra or {}).get("tools") if isinstance(extra, dict) else None
+    send_messages = messages
+    send_extra = extra
+    if (
+        allow_prompt_tool_fallback
+        and extra_has_tools(extra)
+        and is_backend_tool_unsupported(endpoint)
+    ):
+        send_messages, send_extra = inject_prompt_tools_fallback(messages, extra)
 
     effective_mt = clamp_max_tokens_for_backend(
-        endpoint, max_tokens, messages, extra
+        endpoint, max_tokens, send_messages, send_extra
     )
 
-    payload: Dict[str, Any] = {
-        "model": model,
-        "messages": messages,
-        "temperature": temperature,
-        "max_tokens": effective_mt,
-        "stream": True,
-    }
-    if extra:
-        payload.update(extra)
-        payload["max_tokens"] = effective_mt
-        payload["stream"] = True
+    def _build_stream_payload(
+        msgs: List[Dict[str, Any]],
+        ext: Optional[Dict[str, Any]],
+        mt_val: int,
+    ) -> Dict[str, Any]:
+        body: Dict[str, Any] = {
+            "model": model,
+            "messages": msgs,
+            "temperature": temperature,
+            "max_tokens": mt_val,
+            "stream": True,
+        }
+        if ext:
+            body.update(ext)
+            body["max_tokens"] = mt_val
+            body["stream"] = True
+        return body
+
+    payload = _build_stream_payload(send_messages, send_extra, effective_mt)
 
     hdrs = {"Content-Type": "application/json", "Accept": "text/event-stream"}
     if headers:
@@ -115,6 +139,15 @@ def post_chat_stream(
     http = session or requests
     connect_t = min(30.0, float(timeout) if timeout else 30.0)
     read_t = float(timeout) if timeout else 300.0
+
+    def _tag_tools(r: requests.Response) -> requests.Response:
+        if isinstance(original_tools, list) and original_tools:
+            try:
+                r._prompt_tools_schema = original_tools  # type: ignore[attr-defined]
+            except Exception:
+                pass
+        return r
+
     resp = http.post(
         endpoint,
         json=payload,
@@ -125,11 +158,39 @@ def post_chat_stream(
     try:
         resp.raise_for_status()
     except Exception as exc:
+        if (
+            allow_prompt_tool_fallback
+            and is_tool_unsupported_error(exc=exc)
+            and extra_has_tools(send_extra)
+        ):
+            try:
+                resp.close()
+            except Exception:
+                pass
+            record_backend_tool_unsupported(endpoint)
+            send_messages, send_extra = inject_prompt_tools_fallback(messages, extra)
+            effective_mt = clamp_max_tokens_for_backend(
+                endpoint, max_tokens, send_messages, send_extra
+            )
+            payload = _build_stream_payload(send_messages, send_extra, effective_mt)
+            resp = http.post(
+                endpoint,
+                json=payload,
+                headers=hdrs,
+                timeout=(connect_t, read_t),
+                stream=True,
+            )
+            try:
+                resp.raise_for_status()
+                return _tag_tools(resp)
+            except Exception as fallback_exc:
+                exc = fallback_exc
+
         retry_mt = clamped_max_tokens_from_upstream_error(
             exc,
             effective_mt,
-            messages=messages,
-            extra=extra,
+            messages=send_messages,
+            extra=send_extra,
             backend_key=endpoint,
         )
         if retry_mt is not None and retry_mt < effective_mt:
@@ -152,13 +213,62 @@ def post_chat_stream(
                 stream=True,
             )
             resp.raise_for_status()
-            return resp
+            return _tag_tools(resp)
         try:
             resp.close()
         except Exception:
             pass
         raise
-    return resp
+    return _tag_tools(resp)
+
+
+def _line_may_start_tool_call(line: str, spec_names: List[str]) -> bool:
+    """True when `line` could be the start of a prompt-based tool call."""
+    s = (line or "").strip()
+    if not s:
+        return False
+    low = s.lower()
+    if (
+        "<function_call" in low
+        or "<tool_call" in low
+        or "<function=" in low
+        or "tool_calls:" in low
+        or low.startswith("```")
+        or (s.startswith("{") and ('"name"' in s or len(s) < 16))
+    ):
+        return True
+    cleaned = low.strip("*# \t")
+    for name in spec_names:
+        if cleaned.startswith(f"{name}:"):
+            return True
+    return False
+
+
+def _sse_chunk_bytes(
+    *,
+    resp_id: str,
+    created: int,
+    model: str,
+    delta: Dict[str, Any],
+    finish_reason: Optional[str] = None,
+    usage: Optional[Dict[str, Any]] = None,
+) -> bytes:
+    chunk: Dict[str, Any] = {
+        "id": resp_id,
+        "object": "chat.completion.chunk",
+        "created": created,
+        "model": model,
+        "choices": [
+            {
+                "index": 0,
+                "delta": delta,
+                "finish_reason": finish_reason,
+            }
+        ],
+    }
+    if isinstance(usage, dict):
+        chunk["usage"] = usage
+    return f"data: {json.dumps(chunk, ensure_ascii=False)}\n\n".encode("utf-8")
 
 
 def iter_upstream_sse(
@@ -167,7 +277,17 @@ def iter_upstream_sse(
     on_delta: Optional[Callable[[str], None]] = None,
     ensure_done: bool = True,
 ) -> Iterator[bytes]:
-    """Yield SSE bytes from upstream; optionally collect content deltas."""
+    """Yield SSE bytes from upstream; optionally collect content deltas and parse prompt tool calls."""
+    tools_schema = getattr(upstream, "_prompt_tools_schema", None)
+    if tools_schema:
+        yield from _iter_upstream_sse_with_tools(
+            upstream,
+            tools_schema=tools_schema,
+            on_delta=on_delta,
+            ensure_done=ensure_done,
+        )
+        return
+
     assistant_parts: List[str] = []
     line_carry = ""
     try:
@@ -224,6 +344,221 @@ def iter_upstream_sse(
             pass
 
 
+def _iter_upstream_sse_with_tools(
+    upstream: requests.Response,
+    *,
+    tools_schema: Any,
+    on_delta: Optional[Callable[[str], None]] = None,
+    ensure_done: bool = True,
+) -> Iterator[bytes]:
+    """Stream SSE while converting prompt-based tool calls in delta.content to delta.tool_calls."""
+    from .prompt_tools import normalize_tool_specs, parse_prompt_tool_calls_from_text
+
+    spec_names = [n.lower() for n in normalize_tool_specs(tools_schema)]
+    assistant_parts: List[str] = []
+    line_carry = ""
+    content_buf = ""
+    holding_for_tool = False
+    native_tool_calls_seen = False
+    role_emitted = False
+    resp_id = f"chatcmpl-{int(time.time())}"
+    created = int(time.time())
+    model_out = "unknown"
+    finish_reason: Optional[str] = None
+    last_usage: Optional[Dict[str, Any]] = None
+
+    def _emit_text_piece(piece: str) -> Iterator[bytes]:
+        nonlocal role_emitted
+        if not piece:
+            return
+        if not role_emitted:
+            role_emitted = True
+            yield _sse_chunk_bytes(
+                resp_id=resp_id, created=created, model=model_out, delta={"role": "assistant"}
+            )
+        assistant_parts.append(piece)
+        if on_delta:
+            try:
+                on_delta(piece)
+            except Exception:
+                logger.debug("on_delta failed", exc_info=True)
+        yield _sse_chunk_bytes(
+            resp_id=resp_id, created=created, model=model_out, delta={"content": piece}
+        )
+
+    def _process_payload(payload: Dict[str, Any], raw_line: str) -> Iterator[bytes]:
+        nonlocal resp_id, created, model_out, finish_reason, last_usage
+        nonlocal content_buf, holding_for_tool, native_tool_calls_seen, role_emitted
+
+        if payload.get("id"):
+            resp_id = str(payload["id"])
+        if payload.get("created"):
+            try:
+                created = int(payload["created"])
+            except (TypeError, ValueError):
+                pass
+        if payload.get("model"):
+            model_out = str(payload["model"])
+        if isinstance(payload.get("usage"), dict):
+            last_usage = payload["usage"]
+
+        choices = payload.get("choices")
+        if not isinstance(choices, list) or not choices:
+            if native_tool_calls_seen:
+                yield (raw_line.rstrip("\r\n") + "\n\n").encode("utf-8")
+            return
+
+        choice0 = choices[0] if isinstance(choices[0], dict) else {}
+        if choice0.get("finish_reason"):
+            finish_reason = str(choice0["finish_reason"])
+        delta = choice0.get("delta") if isinstance(choice0.get("delta"), dict) else {}
+
+        if delta.get("tool_calls"):
+            if not native_tool_calls_seen:
+                native_tool_calls_seen = True
+                if content_buf:
+                    yield from _emit_text_piece(content_buf)
+                    content_buf = ""
+            yield (raw_line.rstrip("\r\n") + "\n\n").encode("utf-8")
+            return
+
+        if native_tool_calls_seen:
+            text_piece = extract_stream_delta_text(payload)
+            if text_piece:
+                assistant_parts.append(text_piece)
+                if on_delta:
+                    try:
+                        on_delta(text_piece)
+                    except Exception:
+                        pass
+            yield (raw_line.rstrip("\r\n") + "\n\n").encode("utf-8")
+            return
+
+        if delta.get("role") and not role_emitted:
+            role_emitted = True
+            yield _sse_chunk_bytes(
+                resp_id=resp_id, created=created, model=model_out, delta={"role": str(delta["role"])}
+            )
+
+        if delta.get("reasoning_content"):
+            yield _sse_chunk_bytes(
+                resp_id=resp_id,
+                created=created,
+                model=model_out,
+                delta={"reasoning_content": str(delta["reasoning_content"])},
+            )
+
+        text_piece = extract_stream_delta_text(payload)
+        if not text_piece:
+            return
+
+        content_buf += text_piece
+        while not holding_for_tool and "\n" in content_buf:
+            first_line, rest = content_buf.split("\n", 1)
+            if _line_may_start_tool_call(first_line, spec_names):
+                holding_for_tool = True
+                break
+            yield from _emit_text_piece(first_line + "\n")
+            content_buf = rest
+
+        if not holding_for_tool and _line_may_start_tool_call(content_buf, spec_names):
+            holding_for_tool = True
+
+    try:
+        for raw in upstream.iter_content(chunk_size=1024):
+            if not raw:
+                continue
+            try:
+                text = raw.decode("utf-8", errors="ignore")
+            except Exception:
+                text = ""
+            if not text:
+                continue
+            combined = line_carry + text
+            lines = combined.splitlines(keepends=True)
+            if lines and not lines[-1].endswith(("\n", "\r")):
+                line_carry = lines.pop()
+            else:
+                line_carry = ""
+            for line in lines:
+                stripped = line.rstrip("\r\n")
+                payload = parse_sse_data_line(stripped)
+                if payload is not None:
+                    yield from _process_payload(payload, stripped)
+
+        if line_carry:
+            stripped = line_carry.rstrip("\r\n")
+            payload = parse_sse_data_line(stripped)
+            if payload is not None:
+                yield from _process_payload(payload, stripped)
+
+        if not native_tool_calls_seen:
+            cleaned_tail, parsed_tools = parse_prompt_tool_calls_from_text(
+                content_buf, tools=tools_schema
+            )
+            if parsed_tools:
+                if cleaned_tail:
+                    yield from _emit_text_piece(cleaned_tail)
+                if not role_emitted:
+                    role_emitted = True
+                    yield _sse_chunk_bytes(
+                        resp_id=resp_id,
+                        created=created,
+                        model=model_out,
+                        delta={"role": "assistant"},
+                    )
+                for i, tc in enumerate(parsed_tools):
+                    fn = tc.get("function") or {}
+                    delta_tc = {
+                        "index": i,
+                        "id": tc.get("id") or f"call_{i}",
+                        "type": "function",
+                        "function": {
+                            "name": fn.get("name") or "",
+                            "arguments": fn.get("arguments") or "{}",
+                        },
+                    }
+                    yield _sse_chunk_bytes(
+                        resp_id=resp_id,
+                        created=created,
+                        model=model_out,
+                        delta={"tool_calls": [delta_tc]},
+                    )
+                yield _sse_chunk_bytes(
+                    resp_id=resp_id,
+                    created=created,
+                    model=model_out,
+                    delta={},
+                    finish_reason="tool_calls",
+                    usage=last_usage,
+                )
+            else:
+                if content_buf:
+                    yield from _emit_text_piece(content_buf)
+                yield _sse_chunk_bytes(
+                    resp_id=resp_id,
+                    created=created,
+                    model=model_out,
+                    delta={},
+                    finish_reason=finish_reason or "stop",
+                    usage=last_usage,
+                )
+
+        if ensure_done:
+            yield b"data: [DONE]\n\n"
+    finally:
+        try:
+            upstream.close()
+        except Exception:
+            pass
+        try:
+            upstream._collected_assistant_text = "".join(assistant_parts)  # type: ignore[attr-defined]
+        except Exception:
+            pass
+
+
+
+
 def flask_sse_from_upstream(
     upstream: requests.Response,
     *,
@@ -272,12 +607,16 @@ def completion_to_sse_chunks(
     *,
     model: Optional[str] = None,
     chunk_chars: int = 48,
+    tools: Any = None,
 ) -> Iterator[str]:
     """Convert a non-stream chat.completion JSON body into SSE chunk lines.
 
     Emits delta.tool_calls when the completion message includes tool_calls so
     IDE clients can run tools even on the synthesize-SSE path.
     """
+    from .prompt_tools import apply_prompt_tool_calls_to_completion
+
+    result = apply_prompt_tool_calls_to_completion(result, tools=tools)
     created = int(result.get("created") or time.time())
     resp_id = result.get("id") or f"chatcmpl-{created}"
     model_out = model or result.get("model") or "unknown"

@@ -353,9 +353,10 @@ class EscalationRouter:
             )
         except Exception as exc:
             from shared.backends.openai_tools import (
+                apply_prompt_tool_calls_to_completion,
                 extra_has_tools,
+                inject_prompt_tools_fallback,
                 is_tool_unsupported_error,
-                strip_tools_from_extra,
             )
 
             if is_tool_unsupported_error(exc=exc):
@@ -383,13 +384,17 @@ class EscalationRouter:
                         )
                     except Exception as strong_exc:
                         if is_tool_unsupported_error(exc=strong_exc) and extra_has_tools(extra):
+                            fb_msgs, fb_extra = inject_prompt_tools_fallback(messages, extra)
                             strong_resp, strong_text = self._call_model(
                                 self.strong,
                                 self._strong_client,
-                                messages,
+                                fb_msgs,
                                 s_temp,
                                 s_mt,
-                                extra=strip_tools_from_extra(extra),
+                                extra=fb_extra,
+                            )
+                            strong_resp = apply_prompt_tool_calls_to_completion(
+                                strong_resp, tools=(extra or {}).get("tools")
                             )
                         else:
                             raise
@@ -417,17 +422,21 @@ class EscalationRouter:
                     )
                 if extra_has_tools(extra):
                     logger.warning(
-                        "Weak tier '%s' rejected tool use (%s); retrying without tools",
+                        "Weak tier '%s' rejected native tool use (%s); retrying with prompt-based tool fallback",
                         self.weak.id,
                         exc,
                     )
+                    fb_msgs, fb_extra = inject_prompt_tools_fallback(messages, extra)
                     weak_resp, weak_text = self._call_model(
                         self.weak,
                         self._weak_client,
-                        messages,
+                        fb_msgs,
                         w_temp,
                         w_mt,
-                        extra=strip_tools_from_extra(extra),
+                        extra=fb_extra,
+                    )
+                    weak_resp = apply_prompt_tool_calls_to_completion(
+                        weak_resp, tools=(extra or {}).get("tools")
                     )
                 else:
                     raise
@@ -619,9 +628,10 @@ class EscalationRouter:
             )
         except Exception as exc:
             from shared.backends.openai_tools import (
+                apply_prompt_tool_calls_to_completion,
                 extra_has_tools,
+                inject_prompt_tools_fallback,
                 is_tool_unsupported_error,
-                strip_tools_from_extra,
             )
 
             if is_tool_unsupported_error(exc=exc):
@@ -667,17 +677,21 @@ class EscalationRouter:
                     )
                 if extra_has_tools(extra):
                     logger.warning(
-                        "Weak tier '%s' rejected tool use (%s); retrying without tools",
+                        "Weak tier '%s' rejected native tool use (%s); retrying with prompt-based tool fallback",
                         self.weak.id,
                         exc,
                     )
+                    fb_msgs, fb_extra = inject_prompt_tools_fallback(messages, extra)
                     weak_resp, weak_text = self._call_model(
                         self.weak,
                         self._weak_client,
-                        messages,
+                        fb_msgs,
                         w_temp,
                         w_mt,
-                        extra=strip_tools_from_extra(extra),
+                        extra=fb_extra,
+                    )
+                    weak_resp = apply_prompt_tool_calls_to_completion(
+                        weak_resp, tools=(extra or {}).get("tools")
                     )
                 else:
                     raise

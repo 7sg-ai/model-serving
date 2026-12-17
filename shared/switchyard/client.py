@@ -158,21 +158,33 @@ class ModelClient:
             )
 
         from shared.backends.openai_tools import (
+            apply_prompt_tool_calls_to_completion,
             clamp_max_tokens_for_backend,
             clamped_max_tokens_from_upstream_error,
+            extra_has_tools,
+            inject_prompt_tools_fallback,
+            is_backend_tool_unsupported,
+            is_tool_unsupported_error,
+            record_backend_tool_unsupported,
         )
+
+        original_tools = (extra or {}).get("tools") if isinstance(extra, dict) else None
+        send_messages = messages
+        send_extra = extra
+        if extra_has_tools(extra) and is_backend_tool_unsupported(url):
+            send_messages, send_extra = inject_prompt_tools_fallback(messages, extra)
 
         raw_mt = self.spec.max_tokens if max_tokens is None else int(max_tokens)
         effective_mt = clamp_max_tokens_for_backend(
-            url, raw_mt, messages, extra
+            url, raw_mt, send_messages, send_extra
         )
 
         payload = self._build_payload(
-            messages,
+            send_messages,
             temperature=temperature,
             max_tokens=effective_mt,
             stream=False,
-            extra=extra,
+            extra=send_extra,
             model_id_override=model_id_override,
         )
         payload["max_tokens"] = effective_mt
@@ -191,8 +203,8 @@ class ModelClient:
                 retry_mt = clamped_max_tokens_from_upstream_error(
                     exc,
                     effective_mt,
-                    messages=messages,
-                    extra=extra,
+                    messages=send_messages,
+                    extra=send_extra,
                     backend_key=url,
                 )
                 if retry_mt is not None and retry_mt < effective_mt:
@@ -211,10 +223,13 @@ class ModelClient:
                     )
                     resp.raise_for_status()
                 else:
+                    if is_tool_unsupported_error(exc=exc):
+                        record_backend_tool_unsupported(url)
                     raise
             self.pool.mark_success(url)
             data = resp.json()
             if isinstance(data, dict):
+                data = apply_prompt_tool_calls_to_completion(data, tools=original_tools)
                 data.setdefault("switchyard_target", self.spec.name)
                 data.setdefault("switchyard_model_id", self.spec.id)
             return data

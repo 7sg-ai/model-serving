@@ -615,6 +615,164 @@ def test_waitress_wsgi_sse_headers_and_anthropic_stream():
             assert not is_hop_by_hop(hdr), f"Hop-by-hop header in synthesized SSE: {hdr}"
 
 
+def test_prompt_tool_fallback_and_stream_conversion():
+    from shared.backends.openai_tools import (
+        apply_prompt_tool_calls_to_completion,
+        clear_backend_tool_unsupported,
+        inject_prompt_tools_fallback,
+        is_backend_tool_unsupported,
+        is_context_length_error,
+        parse_prompt_tool_calls_from_text,
+        record_backend_tool_unsupported,
+    )
+    from shared.backends.streaming import iter_upstream_sse
+
+    clear_backend_tool_unsupported()
+
+    pydantic_err = (
+        "[{'type': 'value_error', 'loc': ('body',), "
+        "'msg': 'Value error, The field skip_special_tokens is unsupported', "
+        "'input': {'model': 'qwen/qwen2.5-coder-32b-instruct', 'max_tokens': 256}}]"
+    )
+    assert not is_context_length_error(pydantic_err)
+
+    run_cmd_tools = [
+        {
+            "type": "function",
+            "function": {
+                "name": "run_commands",
+                "description": "Run non-interactive shell commands.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "commands": {"type": "array", "items": {"type": "string"}}
+                    },
+                    "required": ["commands"],
+                },
+            },
+        }
+    ]
+    history = [
+        {"role": "system", "content": "You are Cline."},
+        {"role": "user", "content": "check git branch and git pull"},
+        {
+            "role": "assistant",
+            "content": "Checking branch.",
+            "tool_calls": [
+                {
+                    "id": "call_1",
+                    "type": "function",
+                    "function": {
+                        "name": "run_commands",
+                        "arguments": '{"commands": ["git branch"]}',
+                    },
+                }
+            ],
+        },
+        {"role": "tool", "tool_call_id": "call_1", "content": "* main\n"},
+    ]
+    fb_msgs, fb_extra = inject_prompt_tools_fallback(
+        history, {"tools": run_cmd_tools, "tool_choice": "auto", "top_p": 0.9}
+    )
+    assert fb_extra == {"top_p": 0.9}
+    assert "<tools>" in fb_msgs[0]["content"]
+    assert "<function_call>" in fb_msgs[0]["content"]
+    assert "tool_calls" not in fb_msgs[2]
+    assert "<function_call>" in fb_msgs[2]["content"]
+    assert fb_msgs[3]["role"] == "user"
+    assert "<function_results>" in fb_msgs[3]["content"]
+
+    yaml_reply = (
+        "Certainly! I'll execute the `git branch` command to check the current branch "
+        "and then proceed with the `git pull` command to update the local repository.\n\n"
+        "tool_calls:\n"
+        '- run_commands: ["git branch", "git pull"]'
+    )
+    cleaned, tcs = parse_prompt_tool_calls_from_text(yaml_reply, tools=run_cmd_tools)
+    assert "tool_calls:" not in cleaned
+    assert "Certainly!" in cleaned
+    assert len(tcs) == 1
+    assert tcs[0]["function"]["name"] == "run_commands"
+    assert json.loads(tcs[0]["function"]["arguments"]) == {
+        "commands": ["git branch", "git pull"]
+    }
+
+    exec_cmd_tools = [
+        {
+            "type": "function",
+            "function": {
+                "name": "execute_command",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "command": {"type": "string"},
+                        "requires_approval": {"type": "boolean"},
+                    },
+                    "required": ["command", "requires_approval"],
+                },
+            },
+        }
+    ]
+    _, coerced_tcs = parse_prompt_tool_calls_from_text(yaml_reply, tools=exec_cmd_tools)
+    assert len(coerced_tcs) == 1
+    assert coerced_tcs[0]["function"]["name"] == "execute_command"
+    assert json.loads(coerced_tcs[0]["function"]["arguments"]) == {
+        "command": "git branch && git pull",
+        "requires_approval": False,
+    }
+
+    raw_comp = {
+        "id": "chat-1",
+        "choices": [
+            {
+                "index": 0,
+                "finish_reason": "stop",
+                "message": {
+                    "role": "assistant",
+                    "content": (
+                        "Running commands now.\n\n"
+                        "<function_call>\n"
+                        '{"name": "run_commands", "arguments": {"commands": ["git branch", "git pull"]}}\n'
+                        "</function_call>"
+                    ),
+                },
+            }
+        ],
+    }
+    converted_comp = apply_prompt_tool_calls_to_completion(raw_comp, tools=run_cmd_tools)
+    assert converted_comp["choices"][0]["finish_reason"] == "tool_calls"
+    assert converted_comp["choices"][0]["message"]["content"] == "Running commands now."
+    assert converted_comp["choices"][0]["message"]["tool_calls"][0]["function"]["name"] == "run_commands"
+
+    class _FakePromptToolStream:
+        def __init__(self):
+            self._prompt_tools_schema = run_cmd_tools
+            self.chunks = [
+                b'data: {"id":"chat-1","created":1,"model":"qwen","choices":[{"index":0,"delta":{"role":"assistant","content":"Checking repo.\\n"},"finish_reason":null}]}\n\n',
+                b'data: {"id":"chat-1","created":1,"model":"qwen","choices":[{"index":0,"delta":{"content":"<function_call>\\n{\\"name\\": \\"run_commands\\", "},"finish_reason":null}]}\n\n',
+                b'data: {"id":"chat-1","created":1,"model":"qwen","choices":[{"index":0,"delta":{"content":"\\"arguments\\": {\\"commands\\": [\\"git branch\\", \\"git pull\\"]}}\\n</function_call>"},"finish_reason":"stop"}]}\n\n',
+                b"data: [DONE]\n\n",
+            ]
+            self.closed = False
+
+        def iter_content(self, chunk_size=1024):
+            yield from self.chunks
+
+        def close(self):
+            self.closed = True
+
+    up = _FakePromptToolStream()
+    sse_text = b"".join(iter_upstream_sse(up)).decode("utf-8")
+    assert "Checking repo." in sse_text
+    assert "<function_call>" not in sse_text
+    assert '"tool_calls"' in sse_text
+    assert '"finish_reason": "tool_calls"' in sse_text
+
+    record_backend_tool_unsupported("http://nim-server:8000/v1/chat/completions/")
+    assert is_backend_tool_unsupported("http://nim-server:8000/v1/chat/completions")
+    clear_backend_tool_unsupported()
+
+
 if __name__ == "__main__":
     test_extract_search_query()
     test_parse_ddg_html()
@@ -630,4 +788,5 @@ if __name__ == "__main__":
     test_tool_unsupported_error_and_escalation_fallback()
     test_upstream_context_overflow_clamping()
     test_waitress_wsgi_sse_headers_and_anthropic_stream()
+    test_prompt_tool_fallback_and_stream_conversion()
     print("all tests passed")

@@ -23,7 +23,9 @@ from .client import ModelClient
 from .config import ModelSpec, SwitchyardConfig, get_switchyard_config
 from .escalation import EscalationRouter, EscalationResult, build_escalation_router
 from shared.backends.openai_tools import (
+    apply_prompt_tool_calls_to_completion,
     extra_has_tools,
+    inject_prompt_tools_fallback,
     is_tool_continuation,
     is_tool_unsupported_error,
     looks_tool_capable,
@@ -261,15 +263,19 @@ class SwitchyardRouter:
         except Exception as exc:
             if is_tool_unsupported_error(exc=exc) and extra_has_tools(extra):
                 logger.warning(
-                    "Model '%s' rejected tools (%s); retrying without tools",
+                    "Model '%s' rejected native tools (%s); retrying with prompt-based tool fallback",
                     spec.id,
                     exc,
                 )
+                fb_msgs, fb_extra = inject_prompt_tools_fallback(messages, extra)
                 result = client.chat(
-                    messages,
+                    fb_msgs,
                     temperature=temperature,
                     max_tokens=max_tokens,
-                    extra=strip_tools_from_extra(extra),
+                    extra=fb_extra,
+                )
+                result = apply_prompt_tool_calls_to_completion(
+                    result, tools=(extra or {}).get("tools")
                 )
             else:
                 raise
@@ -739,16 +745,24 @@ class SwitchyardRouter:
         except Exception as exc:
             if is_tool_unsupported_error(exc=exc) and extra_has_tools(extra):
                 logger.warning(
-                    "Streaming model '%s' rejected tools (%s); retrying stream without tools",
+                    "Streaming model '%s' rejected native tools (%s); retrying stream with prompt-based tool fallback",
                     spec.id,
                     exc,
                 )
-                return client.chat_stream(
-                    messages,
+                fb_msgs, fb_extra = inject_prompt_tools_fallback(messages, extra)
+                upstream = client.chat_stream(
+                    fb_msgs,
                     temperature=temperature,
                     max_tokens=max_tokens,
-                    extra=strip_tools_from_extra(extra),
+                    extra=fb_extra,
                 )
+                tools_list = (extra or {}).get("tools")
+                if isinstance(tools_list, list) and tools_list:
+                    try:
+                        upstream._prompt_tools_schema = tools_list  # type: ignore[attr-defined]
+                    except Exception:
+                        pass
+                return upstream
             raise
 
     def chat_completions_stream(
