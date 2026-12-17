@@ -2,7 +2,7 @@
 NIM Model with Streamlit Chat Interface
 Supports optional login, chat history, and multi-model dropdown.
 """
-import streamlit as st
+import streamlit as st  # type: ignore[import-not-found]
 import sys
 import os
 

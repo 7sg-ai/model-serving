@@ -97,12 +97,15 @@ class ModelPlacement:
 
     @property
     def is_sharded(self) -> bool:
-        return self.deploy_mode in ("sharded", "hybrid") and (
-            self.tensor_parallel_size > 1
-            or self.pipeline_parallel_size > 1
-            or self.shard_world_size > 1
-            or bool(self.shard_backends)
-            or (self.device_map and self.device_map not in ("none", ""))
+        return bool(
+            self.deploy_mode in ("sharded", "hybrid")
+            and (
+                self.tensor_parallel_size > 1
+                or self.pipeline_parallel_size > 1
+                or self.shard_world_size > 1
+                or bool(self.shard_backends)
+                or (self.device_map and self.device_map not in ("none", ""))
+            )
         )
 
     @property
@@ -309,7 +312,7 @@ def resolve_inference_url(placement: ModelPlacement, replica_pool_next) -> Optio
     if callable(replica_pool_next):
         url = replica_pool_next()
         if url:
-            return url
+            return str(url)
     if placement.shard_backends and not placement.loads_weights_locally:
         # Pipeline: clients hit stage-0 or a listed gateway
         return placement.shard_backends[0].rstrip("/")

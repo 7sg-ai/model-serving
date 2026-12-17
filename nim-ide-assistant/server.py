@@ -26,7 +26,10 @@ from shared.backends import (
     annotate_model_entry,
     apply_ide_tool_nudge,
     build_passthrough_extra,
+    extra_has_tools,
+    is_tool_unsupported_error,
     openai_error_from_upstream,
+    strip_tools_from_extra,
     warn_if_not_tool_capable,
     flask_sse_from_completion,
     flask_sse_from_upstream,
@@ -117,8 +120,9 @@ SY_CFG = get_switchyard_config(
     owned_by="nim-switchyard",
     reload=True,
 )
-if not MODEL_NAME and SY_CFG.default_model() is not None:
-    MODEL_NAME = SY_CFG.default_model().id
+_default_spec = SY_CFG.default_model()
+if not MODEL_NAME and _default_spec is not None:
+    MODEL_NAME = _default_spec.id
 if not MODEL_NAME and not SY_CFG.external_url:
     raise RuntimeError(
         "No model configured for nim-ide-assistant: set SWITCHYARD_CONFIG or NIM_MODEL_NAME."
@@ -277,15 +281,29 @@ def _legacy_upstream_chat(
     backend = CLUSTER.next_backend() or NIM_API_URL
     try:
         if stream:
-            upstream = post_chat_stream(
-                backend,
-                messages,
-                model=model_name,
-                temperature=temperature,
-                max_tokens=max_tokens,
-                timeout=float(REQUEST_TIMEOUT),
-                extra=extra,
-            )
+            try:
+                upstream = post_chat_stream(
+                    backend,
+                    messages,
+                    model=model_name,
+                    temperature=temperature,
+                    max_tokens=max_tokens,
+                    timeout=float(REQUEST_TIMEOUT),
+                    extra=extra,
+                )
+            except Exception as exc:
+                if is_tool_unsupported_error(exc=exc) and extra_has_tools(extra):
+                    upstream = post_chat_stream(
+                        backend,
+                        messages,
+                        model=model_name,
+                        temperature=temperature,
+                        max_tokens=max_tokens,
+                        timeout=float(REQUEST_TIMEOUT),
+                        extra=strip_tools_from_extra(extra),
+                    )
+                else:
+                    raise
             CLUSTER.backend_pool.mark_success(backend)
             return upstream
         nim_payload = {
@@ -299,7 +317,27 @@ def _legacy_upstream_chat(
             nim_payload.update(extra)
             nim_payload["stream"] = False
         response = requests.post(backend, json=nim_payload, timeout=REQUEST_TIMEOUT)
-        response.raise_for_status()
+        try:
+            response.raise_for_status()
+        except Exception as exc:
+            if is_tool_unsupported_error(exc=exc) and extra_has_tools(extra):
+                fallback_payload = {
+                    "model": model_name,
+                    "messages": messages,
+                    "temperature": temperature,
+                    "max_tokens": max_tokens,
+                    "stream": False,
+                }
+                cleaned = strip_tools_from_extra(extra)
+                if cleaned:
+                    fallback_payload.update(cleaned)
+                    fallback_payload["stream"] = False
+                response = requests.post(
+                    backend, json=fallback_payload, timeout=REQUEST_TIMEOUT
+                )
+                response.raise_for_status()
+            else:
+                raise
         CLUSTER.backend_pool.mark_success(backend)
         return response.json()
     except Exception:
@@ -412,7 +450,7 @@ def chat_completions():
                     session_id=conversation_id or "default",
                     extra=passthrough_extra or None,
                 )
-                if outcome.is_live_stream:
+                if outcome.is_live_stream and outcome.upstream is not None:
                     return tag_anthropic_upstream(
                         flask_sse_from_upstream(outcome.upstream, on_complete=_on_complete),
                         outcome.upstream,
@@ -680,8 +718,9 @@ def clear_cache():
     response_cache.clear()
     if clear_memory:
         conversation_memory.clear()
-        if SY_ROUTER.escalation and request.args.get("session"):
-            SY_ROUTER.escalation.reset_session(request.args.get("session"))
+        session_arg = request.args.get("session")
+        if SY_ROUTER.escalation and session_arg:
+            SY_ROUTER.escalation.reset_session(session_arg)
 
     return jsonify(
         {

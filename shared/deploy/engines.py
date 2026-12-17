@@ -47,21 +47,78 @@ _HF_CANONICAL_REPOS = {
     "qwen/qwen2.5-coder-7b-instruct": "Qwen/Qwen2.5-Coder-7B-Instruct",
     "qwen/qwen2.5-72b-instruct": "Qwen/Qwen2.5-72B-Instruct",
     "qwen/qwen2.5-32b-instruct": "Qwen/Qwen2.5-32B-Instruct",
+    "qwen/qwen2.5-14b-instruct": "Qwen/Qwen2.5-14B-Instruct",
     "qwen/qwen2.5-7b-instruct": "Qwen/Qwen2.5-7B-Instruct",
     "qwen/qwen3-235b-a22b": "Qwen/Qwen3-235B-A22B",
     "qwen/qwen3-32b": "Qwen/Qwen3-32B",
+    "qwen/qwen3-14b": "Qwen/Qwen3-14B",
+    "qwen/qwen3-8b": "Qwen/Qwen3-8B",
     "qwen/qwen3-coder-480b-a35b-instruct": "Qwen/Qwen3-Coder-480B-A35B-Instruct",
+    "qwen/qwen3-coder-30b-a3b-instruct": "Qwen/Qwen3-Coder-30B-A3B-Instruct",
+    "qwen/qwq-32b": "Qwen/QwQ-32B",
     "meta/llama-3.1-8b-instruct": "meta-llama/Llama-3.1-8B-Instruct",
     "meta/llama-3.1-70b-instruct": "meta-llama/Llama-3.1-70B-Instruct",
     "meta/llama-3.1-405b-instruct": "meta-llama/Llama-3.1-405B-Instruct",
     "meta/llama-3.3-70b-instruct": "meta-llama/Llama-3.3-70B-Instruct",
+    "mistralai/mistral-large-2-instruct": "mistralai/Mistral-Large-Instruct-2407",
+    "mistralai/codestral-22b-instruct-v0.1": "mistralai/Codestral-22B-v0.1",
+    "mistralai/devstral-small-2505": "mistralai/Devstral-Small-2505",
+    "deepseek-ai/deepseek-r1": "deepseek-ai/DeepSeek-R1",
+    "deepseek-ai/deepseek-v3": "deepseek-ai/DeepSeek-V3",
+    "deepseek-ai/deepseek-coder-v2-instruct": "deepseek-ai/DeepSeek-Coder-V2-Instruct",
+    "moonshotai/kimi-k2-instruct": "moonshotai/Kimi-K2-Instruct",
+    "moonshotai/kimi-k2-thinking": "moonshotai/Kimi-K2-Thinking",
+    "moonshotai/kimi-k3": "moonshotai/Kimi-K3",
+    "openai/gpt-oss-120b": "openai/gpt-oss-120b",
+    "openai/gpt-oss-20b": "openai/gpt-oss-20b",
 }
 
-# Models whose catalog NIM image either does not exist or disables OpenAI tool
-# calling (e.g. qwen/qwen2.5-coder-32b-instruct returns HTTP 400 "Tool use has
-# not been enabled"), so self-hosted NIM deployments should use Model-Free NIM.
+# Models whose catalog NIM image either does not exist on NGC or disables
+# OpenAI tool calling in its baked profile (e.g. qwen/qwen2.5-coder-32b-instruct
+# and llama-3.3-nemotron-super-49b return HTTP 400 "Tool use has not been
+# enabled"), so self-hosted NIM deployments should use Model-Free NIM.
 _MODEL_FREE_PREFERRED_HINTS = (
     "qwen2.5-coder",
+    "qwen2.5-14b",
+    "qwen2.5-7b",
+    "qwen3-32b",
+    "qwen3-14b",
+    "qwen3-8b",
+    "qwen3-coder",
+    "qwq",
+    "kimi",
+    "moonshotai/",
+    "devstral",
+    "codestral",
+    "deepseek-coder",
+    "deepseek-r1-distill",
+    "nemotron-super",
+    "nemotron-nano",
+    "gpt-oss",
+    "glm-4",
+    "glm4",
+    "granite",
+    "minimax",
+    "starcoder2",
+)
+
+# Hugging Face Hub organization prefixes that are not NGC NIM catalog teams.
+_HF_ONLY_ORG_PREFIXES = (
+    "qwen/",  # handled selectively below unless uppercase HF org is given
+    "meta-llama/",
+    "moonshotai/",
+    "nousresearch/",
+    "thudm/",
+    "zai-org/",
+    "ibm-granite/",
+    "01-ai/",
+    "allenai/",
+    "bigcode/",
+    "CohereForAI/",
+    "cohereforai/",
+    "minimaxai/",
+    "internlm/",
+    "openbmb/",
 )
 
 
@@ -91,11 +148,21 @@ def is_sglang_nim_image(image: str) -> bool:
 
 
 def prefers_model_free_nim(model_id: str) -> bool:
-    """True when model_id needs Model-Free NIM (e.g. for tool calling support)."""
-    low = (model_id or "").strip().lower()
+    """True when model_id needs Model-Free NIM (e.g. for tool calling or HF weights)."""
+    raw = (model_id or "").strip()
+    low = raw.lower()
     if not low:
         return False
-    return any(hint in low for hint in _MODEL_FREE_PREFERRED_HINTS)
+    if low.startswith(("hf://", "s3://", "/")):
+        return True
+    if any(hint in low for hint in _MODEL_FREE_PREFERRED_HINTS):
+        return True
+    # Uppercase HF org/model IDs (e.g. Qwen/..., meta-llama/...) or HF-only orgs
+    if raw.startswith("Qwen/"):
+        return True
+    if any(low.startswith(prefix) for prefix in _HF_ONLY_ORG_PREFIXES if prefix != "qwen/"):
+        return True
+    return False
 
 
 def nim_model_path(model_id: str, explicit: str = "") -> str:
@@ -130,8 +197,10 @@ def default_tool_call_parser(
 
     Catalog NIM images manage their own configuration and return "".
     Model-Free NIM, vLLM, and SGLang require a backend-specific parser name:
-      - SGLang: qwen25, llama3, mistral, deepseekv3, kimi_k2
-      - vLLM:   hermes, qwen3_coder, llama3_json, mistral, deepseek_v3, kimi_k2
+      - SGLang: qwen25, llama3, mistral, deepseekv3, kimi_k2, glm4, gpt-oss,
+                pythonic, minimax, internlm
+      - vLLM:   hermes, qwen3_coder, llama3_json, mistral, deepseek_v3,
+                kimi_k2, glm4, openai, granite, minimax, internlm, jamba
     """
     engine = normalize_engine(engine)
     if engine == "nim" and not is_model_free_nim_image(image):
@@ -146,16 +215,61 @@ def default_tool_call_parser(
 
     if "qwen3-coder" in mid or "qwen3_coder" in mid:
         return "qwen25" if use_sglang else "qwen3_coder"
-    if "qwen2.5" in mid or "qwen3" in mid or "qwq" in mid:
+    if any(k in mid for k in ("qwen2.5", "qwen3", "qwq", "hermes", "nous-hermes")):
         return "qwen25" if use_sglang else "hermes"
-    if "llama-3" in mid or "llama3" in mid:
+    if any(k in mid for k in ("llama-3", "llama3", "llama-4", "llama4", "nemotron")):
         return "llama3" if use_sglang else "llama3_json"
-    if any(k in mid for k in ("mistral", "mixtral", "codestral", "devstral")):
+    if any(k in mid for k in ("mistral", "mixtral", "codestral", "devstral", "pixtral")):
         return "mistral"
-    if "deepseek-v3" in mid or "deepseek-r1" in mid:
+    if any(k in mid for k in ("deepseek-v3", "deepseek-r1", "deepseek-coder")):
         return "deepseekv3" if use_sglang else "deepseek_v3"
-    if "kimi-k2" in mid or "kimi-k3" in mid:
+    if any(k in mid for k in ("kimi-k2", "kimi-k3", "moonshot")):
         return "kimi_k2"
+    if any(k in mid for k in ("glm-4", "glm4", "chatglm")):
+        return "glm4"
+    if "gpt-oss" in mid or "gpt_oss" in mid:
+        return "gpt-oss" if use_sglang else "openai"
+    if "granite" in mid:
+        return "pythonic" if use_sglang else "granite"
+    if "minimax" in mid:
+        return "minimax"
+    if "internlm" in mid:
+        return "internlm"
+    if "jamba" in mid and not use_sglang:
+        return "jamba"
+    return ""
+
+
+def default_reasoning_parser(
+    engine: str,
+    model_id: str = "",
+    image: str = "",
+) -> str:
+    """
+    Default `--reasoning-parser` for thinking/reasoning models when not explicitly set.
+
+    Separates `<think>...</think>` blocks into `reasoning_content` so they do
+    not collide with structured tool calls.
+    """
+    engine = normalize_engine(engine)
+    if engine == "nim" and not is_model_free_nim_image(image):
+        return ""
+
+    use_sglang = engine == "sglang" or (
+        engine == "nim" and is_sglang_nim_image(image)
+    )
+    mid = (model_id or "").strip().lower()
+    if not mid:
+        return ""
+
+    if "deepseek-r1" in mid or "qwq" in mid:
+        return "deepseek-r1" if use_sglang else "deepseek_r1"
+    if "qwen3" in mid and "coder" not in mid:
+        return "qwen3"
+    if "kimi-k2-thinking" in mid or "kimi-k3" in mid:
+        return "kimi" if use_sglang else "deepseek_r1"
+    if "glm-4.5" in mid or "glm4.5" in mid:
+        return "glm45"
     return ""
 
 

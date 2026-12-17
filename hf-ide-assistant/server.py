@@ -28,7 +28,10 @@ from shared.backends import (
     annotate_model_entry,
     apply_ide_tool_nudge,
     build_passthrough_extra,
+    extra_has_tools,
+    is_tool_unsupported_error,
     openai_error_from_upstream,
+    strip_tools_from_extra,
     warn_if_not_tool_capable,
     flask_sse_from_completion,
     flask_sse_from_upstream,
@@ -137,8 +140,9 @@ SY_CFG = get_switchyard_config(
     owned_by="hf-switchyard",
     reload=True,
 )
-if not MODEL_NAME and SY_CFG.default_model() is not None:
-    MODEL_NAME = SY_CFG.default_model().id
+_default_spec = SY_CFG.default_model()
+if not MODEL_NAME and _default_spec is not None:
+    MODEL_NAME = _default_spec.id
 if not MODEL_NAME and not SY_CFG.external_url:
     raise RuntimeError(
         "No model configured for hf-ide-assistant: set SWITCHYARD_CONFIG or HF_MODEL_NAME / VLLM_MODEL."
@@ -309,13 +313,25 @@ def merge_with_memory(conversation_id, messages, max_tokens, context_window=None
 
 def generate_response(messages, max_tokens, temperature, model_id=None, extra=None):
     """Generate via vLLM OpenAI-compatible HTTP."""
-    data, text = VLLM_CLIENT.chat(
-        messages,
-        model=model_id or MODEL_NAME,
-        temperature=temperature,
-        max_tokens=max_tokens,
-        extra=extra,
-    )
+    try:
+        data, text = VLLM_CLIENT.chat(
+            messages,
+            model=model_id or MODEL_NAME,
+            temperature=temperature,
+            max_tokens=max_tokens,
+            extra=extra,
+        )
+    except Exception as exc:
+        if is_tool_unsupported_error(exc=exc) and extra_has_tools(extra):
+            data, text = VLLM_CLIENT.chat(
+                messages,
+                model=model_id or MODEL_NAME,
+                temperature=temperature,
+                max_tokens=max_tokens,
+                extra=strip_tools_from_extra(extra),
+            )
+        else:
+            raise
     prompt_tokens, completion_tokens = VLLM_CLIENT.usage_tuple(data)
     return text, prompt_tokens, completion_tokens, data
 
@@ -441,7 +457,7 @@ def chat_completions():
                     session_id=conversation_id,
                     extra=passthrough_extra or None,
                 )
-                if outcome.is_live_stream:
+                if outcome.is_live_stream and outcome.upstream is not None:
                     return tag_anthropic_upstream(
                         flask_sse_from_upstream(outcome.upstream, on_complete=_on_complete),
                         outcome.upstream,
@@ -479,16 +495,31 @@ def chat_completions():
                     "(BACKEND_URLS / VLLM_API_URL empty or all cooling down)"
                 )
             try:
-                upstream = post_chat_stream(
-                    backend,
-                    messages,
-                    model=requested_model or MODEL_NAME,
-                    temperature=temperature,
-                    max_tokens=max_tokens,
-                    api_key=VLLM_API_KEY,
-                    timeout=float(REQUEST_TIMEOUT),
-                    extra=passthrough_extra or None,
-                )
+                try:
+                    upstream = post_chat_stream(
+                        backend,
+                        messages,
+                        model=requested_model or MODEL_NAME,
+                        temperature=temperature,
+                        max_tokens=max_tokens,
+                        api_key=VLLM_API_KEY,
+                        timeout=float(REQUEST_TIMEOUT),
+                        extra=passthrough_extra or None,
+                    )
+                except Exception as exc:
+                    if is_tool_unsupported_error(exc=exc) and extra_has_tools(passthrough_extra):
+                        upstream = post_chat_stream(
+                            backend,
+                            messages,
+                            model=requested_model or MODEL_NAME,
+                            temperature=temperature,
+                            max_tokens=max_tokens,
+                            api_key=VLLM_API_KEY,
+                            timeout=float(REQUEST_TIMEOUT),
+                            extra=strip_tools_from_extra(passthrough_extra),
+                        )
+                    else:
+                        raise
                 CLUSTER.backend_pool.mark_success(backend)
             except Exception:
                 CLUSTER.backend_pool.mark_failure(backend)
@@ -765,8 +796,9 @@ def clear_cache():
     response_cache.clear()
     if clear_memory:
         conversation_memory.clear()
-        if SY_ROUTER.escalation and request.args.get("session"):
-            SY_ROUTER.escalation.reset_session(request.args.get("session"))
+        session_arg = request.args.get("session")
+        if SY_ROUTER.escalation and session_arg:
+            SY_ROUTER.escalation.reset_session(session_arg)
 
     return jsonify(
         {

@@ -14,6 +14,7 @@ from .openai_tools import (
     apply_ide_tool_nudge,
     build_passthrough_extra,
     build_tools_extra,
+    extra_has_tools,
     extract_tool_calls,
     is_context_length_error,
     is_tool_continuation,
@@ -30,6 +31,7 @@ from .openai_tools import (
     should_preserve_client_transcript,
     stable_session_id,
     stream_options_want_usage,
+    strip_tools_from_extra,
     warn_if_not_tool_capable,
     should_skip_response_cache,
 )
@@ -77,6 +79,7 @@ __all__ = [
     "warn_if_not_tool_capable",
     "build_passthrough_extra",
     "build_tools_extra",
+    "extra_has_tools",
     "extract_tool_calls",
     "is_context_length_error",
     "is_tool_continuation",
@@ -93,4 +96,5 @@ __all__ = [
     "should_skip_response_cache",
     "stable_session_id",
     "stream_options_want_usage",
+    "strip_tools_from_extra",
 ]

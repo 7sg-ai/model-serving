@@ -3,7 +3,7 @@ HuggingFace Model with Streamlit Chat Interface (vLLM backend)
 Supports optional login, chat history, and multi-model dropdown.
 Inference via OpenAI-compatible vLLM (one or more models in parallel).
 """
-import streamlit as st
+import streamlit as st  # type: ignore[import-not-found]
 import sys
 import os
 

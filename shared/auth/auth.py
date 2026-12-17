@@ -19,7 +19,7 @@ def _default_auth_db_path() -> str:
 
 
 class AuthManager:
-    def __init__(self, db_path: str = None):
+    def __init__(self, db_path: Optional[str] = None):
         self.db_path = db_path or _default_auth_db_path()
         self._init_db()
 

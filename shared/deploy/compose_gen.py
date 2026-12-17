@@ -3,16 +3,13 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
-from typing import List, Sequence, Tuple
+from typing import TYPE_CHECKING, List, Sequence, Tuple
 
 from .config import DeployConfig
 from .engines import container_port, is_sglang_nim_image, service_prefix, yaml_quote
 
-try:
+if TYPE_CHECKING:
     from .scheduler import NodePlan, ReplicaPlacement
-except Exception:  # pragma: no cover
-    NodePlan = None  # type: ignore
-    ReplicaPlacement = None  # type: ignore
 
 
 def _repo_root() -> Path:

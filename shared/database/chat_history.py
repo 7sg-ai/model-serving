@@ -18,7 +18,7 @@ def _default_chat_db_path() -> str:
 
 
 class ChatHistory:
-    def __init__(self, db_path: str = None):
+    def __init__(self, db_path: Optional[str] = None):
         self.db_path = db_path or _default_chat_db_path()
         self._init_db()
 
@@ -65,7 +65,7 @@ class ChatHistory:
         conversation_id = cursor.lastrowid
         conn.commit()
         conn.close()
-        return conversation_id
+        return int(conversation_id or 0)
     
     def add_message(
         self,

@@ -246,6 +246,26 @@ def build_tools_extra(
     return extra
 
 
+_TOOL_EXTRA_KEYS = frozenset(
+    {"tools", "tool_choice", "parallel_tool_calls", "functions", "function_call"}
+)
+
+
+def extra_has_tools(extra: Optional[Dict[str, Any]]) -> bool:
+    """True when `extra` carries OpenAI tool/function schemas or choice flags."""
+    if not isinstance(extra, dict) or not extra:
+        return False
+    return any(k in extra and extra[k] is not None for k in _TOOL_EXTRA_KEYS)
+
+
+def strip_tools_from_extra(extra: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    """Return a copy of `extra` without tool/function fields (or None if empty)."""
+    if not isinstance(extra, dict) or not extra:
+        return None
+    cleaned = {k: v for k, v in extra.items() if k not in _TOOL_EXTRA_KEYS}
+    return cleaned or None
+
+
 def apply_ide_tool_nudge(
     messages: List[Dict[str, Any]],
     tools: Any = None,

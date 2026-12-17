@@ -53,7 +53,7 @@ def _tool_choice_to_openai(choice: Any) -> Any:
         return choice
     if not isinstance(choice, dict):
         return None
-    kind = choice.get("type")
+    kind = str(choice.get("type") or "")
     mapped = {"auto": "auto", "any": "required", "none": "none"}.get(kind)
     if mapped:
         return mapped

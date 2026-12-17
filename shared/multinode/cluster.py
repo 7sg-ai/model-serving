@@ -216,7 +216,7 @@ def run_flask_app(app, cfg: MultiNodeConfig, default_port: int, debug: bool = Fa
     )
     if use_waitress:
         try:
-            from waitress import serve
+            from waitress import serve  # type: ignore[import-untyped]
 
             # waitress is threaded; map workers*threads roughly
             threads = max(cfg.threads, cfg.workers * 4)

@@ -352,52 +352,87 @@ class EscalationRouter:
                 self.weak, self._weak_client, messages, w_temp, w_mt, extra=extra
             )
         except Exception as exc:
-            from shared.backends.openai_tools import is_tool_unsupported_error
+            from shared.backends.openai_tools import (
+                extra_has_tools,
+                is_tool_unsupported_error,
+                strip_tools_from_extra,
+            )
 
-            if is_tool_unsupported_error(exc=exc) and (
-                self.strong.id != self.weak.id
-                or self.strong.chat_url() != self.weak.chat_url()
-            ):
-                logger.warning(
-                    "Weak tier '%s' rejected tool use (%s); latching session '%s' to strong '%s'",
-                    self.weak.id,
-                    exc,
-                    session_id,
-                    self.strong.id,
-                )
-                state.latched = True
-                state.latched_at = time.time()
-                state.last_verdict = "escalate"
-                state.last_reason = "weak_tool_use_unsupported"
-                s_temp = self.strong.temperature if temperature is None else temperature
-                s_mt = self.strong.max_tokens if max_tokens is None else max_tokens
-                s_mt = max(1, min(int(s_mt), self.strong.context_window - 512))
-                strong_resp, strong_text = self._call_model(
-                    self.strong, self._strong_client, messages, s_temp, s_mt, extra=extra
-                )
-                strong_resp = dict(strong_resp)
-                strong_resp["switchyard"] = {
-                    "served_by": "strong",
-                    "latched": True,
-                    "escalated": True,
-                    "judge_verdict": "escalate",
-                    "judge_reason": "weak_tool_use_unsupported",
-                    "streak": state.streak,
-                    "route": "escalation",
-                }
-                return EscalationResult(
-                    response=strong_resp,
-                    assistant_text=strong_text,
-                    served_by="strong",
-                    model=self.strong,
-                    escalated=True,
-                    latched=True,
-                    judge_verdict="escalate",
-                    judge_reason="weak_tool_use_unsupported",
-                    streak=state.streak,
-                    state=state,
-                )
-            raise
+            if is_tool_unsupported_error(exc=exc):
+                if (
+                    self.strong.id != self.weak.id
+                    or self.strong.chat_url() != self.weak.chat_url()
+                ):
+                    logger.warning(
+                        "Weak tier '%s' rejected tool use (%s); latching session '%s' to strong '%s'",
+                        self.weak.id,
+                        exc,
+                        session_id,
+                        self.strong.id,
+                    )
+                    state.latched = True
+                    state.latched_at = time.time()
+                    state.last_verdict = "escalate"
+                    state.last_reason = "weak_tool_use_unsupported"
+                    s_temp = self.strong.temperature if temperature is None else temperature
+                    s_mt = self.strong.max_tokens if max_tokens is None else max_tokens
+                    s_mt = max(1, min(int(s_mt), self.strong.context_window - 512))
+                    try:
+                        strong_resp, strong_text = self._call_model(
+                            self.strong, self._strong_client, messages, s_temp, s_mt, extra=extra
+                        )
+                    except Exception as strong_exc:
+                        if is_tool_unsupported_error(exc=strong_exc) and extra_has_tools(extra):
+                            strong_resp, strong_text = self._call_model(
+                                self.strong,
+                                self._strong_client,
+                                messages,
+                                s_temp,
+                                s_mt,
+                                extra=strip_tools_from_extra(extra),
+                            )
+                        else:
+                            raise
+                    strong_resp = dict(strong_resp)
+                    strong_resp["switchyard"] = {
+                        "served_by": "strong",
+                        "latched": True,
+                        "escalated": True,
+                        "judge_verdict": "escalate",
+                        "judge_reason": "weak_tool_use_unsupported",
+                        "streak": state.streak,
+                        "route": "escalation",
+                    }
+                    return EscalationResult(
+                        response=strong_resp,
+                        assistant_text=strong_text,
+                        served_by="strong",
+                        model=self.strong,
+                        escalated=True,
+                        latched=True,
+                        judge_verdict="escalate",
+                        judge_reason="weak_tool_use_unsupported",
+                        streak=state.streak,
+                        state=state,
+                    )
+                if extra_has_tools(extra):
+                    logger.warning(
+                        "Weak tier '%s' rejected tool use (%s); retrying without tools",
+                        self.weak.id,
+                        exc,
+                    )
+                    weak_resp, weak_text = self._call_model(
+                        self.weak,
+                        self._weak_client,
+                        messages,
+                        w_temp,
+                        w_mt,
+                        extra=strip_tools_from_extra(extra),
+                    )
+                else:
+                    raise
+            else:
+                raise
 
         # Mid tool-loop: never switch models after the client has started
         # executing tool_calls. A fresh user turn (freeze_model=False) may still
@@ -583,49 +618,71 @@ class EscalationRouter:
                 self.weak, self._weak_client, messages, w_temp, w_mt, extra=extra
             )
         except Exception as exc:
-            from shared.backends.openai_tools import is_tool_unsupported_error
+            from shared.backends.openai_tools import (
+                extra_has_tools,
+                is_tool_unsupported_error,
+                strip_tools_from_extra,
+            )
 
-            if is_tool_unsupported_error(exc=exc) and (
-                self.strong.id != self.weak.id
-                or self.strong.chat_url() != self.weak.chat_url()
-            ):
-                logger.warning(
-                    "Weak tier '%s' rejected tool use (%s); latching session '%s' to strong '%s'",
-                    self.weak.id,
-                    exc,
-                    session_id,
-                    self.strong.id,
-                )
-                state.latched = True
-                state.latched_at = time.time()
-                state.last_verdict = "escalate"
-                state.last_reason = "weak_tool_use_unsupported"
-                placeholder: Dict[str, Any] = {
-                    "switchyard": {
-                        "served_by": "strong",
-                        "latched": True,
-                        "escalated": True,
-                        "judge_verdict": "escalate",
-                        "judge_reason": "weak_tool_use_unsupported",
-                        "streak": state.streak,
-                        "route": "escalation",
-                        "discarded_weak": True,
-                        "stream_strong": True,
+            if is_tool_unsupported_error(exc=exc):
+                if (
+                    self.strong.id != self.weak.id
+                    or self.strong.chat_url() != self.weak.chat_url()
+                ):
+                    logger.warning(
+                        "Weak tier '%s' rejected tool use (%s); latching session '%s' to strong '%s'",
+                        self.weak.id,
+                        exc,
+                        session_id,
+                        self.strong.id,
+                    )
+                    state.latched = True
+                    state.latched_at = time.time()
+                    state.last_verdict = "escalate"
+                    state.last_reason = "weak_tool_use_unsupported"
+                    placeholder: Dict[str, Any] = {
+                        "switchyard": {
+                            "served_by": "strong",
+                            "latched": True,
+                            "escalated": True,
+                            "judge_verdict": "escalate",
+                            "judge_reason": "weak_tool_use_unsupported",
+                            "streak": state.streak,
+                            "route": "escalation",
+                            "discarded_weak": True,
+                            "stream_strong": True,
+                        }
                     }
-                }
-                return EscalationResult(
-                    response=placeholder,
-                    assistant_text="",
-                    served_by="strong",
-                    model=self.strong,
-                    escalated=True,
-                    latched=True,
-                    judge_verdict="escalate",
-                    judge_reason="weak_tool_use_unsupported",
-                    streak=state.streak,
-                    state=state,
-                )
-            raise
+                    return EscalationResult(
+                        response=placeholder,
+                        assistant_text="",
+                        served_by="strong",
+                        model=self.strong,
+                        escalated=True,
+                        latched=True,
+                        judge_verdict="escalate",
+                        judge_reason="weak_tool_use_unsupported",
+                        streak=state.streak,
+                        state=state,
+                    )
+                if extra_has_tools(extra):
+                    logger.warning(
+                        "Weak tier '%s' rejected tool use (%s); retrying without tools",
+                        self.weak.id,
+                        exc,
+                    )
+                    weak_resp, weak_text = self._call_model(
+                        self.weak,
+                        self._weak_client,
+                        messages,
+                        w_temp,
+                        w_mt,
+                        extra=strip_tools_from_extra(extra),
+                    )
+                else:
+                    raise
+            else:
+                raise
 
         if freeze_model:
             weak_resp = dict(weak_resp)

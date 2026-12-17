@@ -22,7 +22,13 @@ import requests
 from .client import ModelClient
 from .config import ModelSpec, SwitchyardConfig, get_switchyard_config
 from .escalation import EscalationRouter, EscalationResult, build_escalation_router
-from shared.backends.openai_tools import is_tool_continuation, looks_tool_capable
+from shared.backends.openai_tools import (
+    extra_has_tools,
+    is_tool_continuation,
+    is_tool_unsupported_error,
+    looks_tool_capable,
+    strip_tools_from_extra,
+)
 from shared.backends.anthropic_convert import claude_tier_hint
 
 logger = logging.getLogger(__name__)
@@ -248,9 +254,25 @@ class SwitchyardRouter:
                     )
                     client = ModelClient(tmp)
 
-        result = client.chat(
-            messages, temperature=temperature, max_tokens=max_tokens, extra=extra
-        )
+        try:
+            result = client.chat(
+                messages, temperature=temperature, max_tokens=max_tokens, extra=extra
+            )
+        except Exception as exc:
+            if is_tool_unsupported_error(exc=exc) and extra_has_tools(extra):
+                logger.warning(
+                    "Model '%s' rejected tools (%s); retrying without tools",
+                    spec.id,
+                    exc,
+                )
+                result = client.chat(
+                    messages,
+                    temperature=temperature,
+                    max_tokens=max_tokens,
+                    extra=strip_tools_from_extra(extra),
+                )
+            else:
+                raise
         return result, client.extract_assistant_text(result)
 
     def _external_chat_url(self) -> str:
@@ -350,15 +372,14 @@ class SwitchyardRouter:
             raise RuntimeError("No weak/default model configured for capability routing")
 
         if freeze_model:
-            pick = weak
+            pick: ModelSpec = weak
         elif hinted_role == "strong" and self.cfg.strong():
-            pick = self.cfg.strong()
+            pick = self.cfg.strong() or weak
         elif hinted_role == "weak":
             pick = weak
         else:
-            pick, _meta = self._capability_pick(messages)
-            if pick is None:
-                pick = weak
+            picked, _meta = self._capability_pick(messages)
+            pick = picked or weak
         pick = self._prefer_tool_spec(pick, extra) or pick
 
         mt = max(1, min(int(max_tokens), pick.context_window - 512))
@@ -445,7 +466,7 @@ class SwitchyardRouter:
             return False
         state = esc.get_state(session_id)
         state.latched = True
-        state.consecutive_escalations = max(state.consecutive_escalations, 1)
+        state.streak = max(state.streak, 1)
         return True
 
 
@@ -571,11 +592,12 @@ class SwitchyardRouter:
             return result.response, result.assistant_text, result.model
 
         if strategy == "capability":
+            weak_spec = self.cfg.weak()
             temp = float(temperature) if temperature is not None else (
-                self.cfg.weak().temperature if self.cfg.weak() else 0.3
+                weak_spec.temperature if weak_spec is not None else 0.3
             )
             mt = int(max_tokens) if max_tokens is not None else (
-                self.cfg.weak().max_tokens if self.cfg.weak() else 32768
+                weak_spec.max_tokens if weak_spec is not None else 32768
             )
             resp, text, spec = self._capability_route(
                 messages,
@@ -617,12 +639,10 @@ class SwitchyardRouter:
     ) -> Tuple[ModelSpec, Dict[str, Any]]:
         """Run the capability judge and return (chosen_spec, meta)."""
         weak = self.cfg.weak()
-        strong = self.cfg.strong()
-        judge = self.cfg.judge() or weak
         if not weak:
             raise RuntimeError("No weak/default model configured for capability routing")
-        if not strong:
-            strong = weak
+        strong = self.cfg.strong() or weak
+        judge: ModelSpec = self.cfg.judge() or weak
 
         preview = []
         for m in messages[-6:]:
@@ -687,9 +707,25 @@ class SwitchyardRouter:
                 f"Cannot stream model '{spec.name}': no remote backend URL "
                 "(local_generate is non-stream only)"
             )
-        return self._client(spec).chat_stream(
-            messages, temperature=temperature, max_tokens=max_tokens, extra=extra
-        )
+        client = self._client(spec)
+        try:
+            return client.chat_stream(
+                messages, temperature=temperature, max_tokens=max_tokens, extra=extra
+            )
+        except Exception as exc:
+            if is_tool_unsupported_error(exc=exc) and extra_has_tools(extra):
+                logger.warning(
+                    "Streaming model '%s' rejected tools (%s); retrying stream without tools",
+                    spec.id,
+                    exc,
+                )
+                return client.chat_stream(
+                    messages,
+                    temperature=temperature,
+                    max_tokens=max_tokens,
+                    extra=strip_tools_from_extra(extra),
+                )
+            raise
 
     def chat_completions_stream(
         self,
@@ -828,15 +864,19 @@ class SwitchyardRouter:
                 }
             else:
                 role = self.hinted_role(requested_model)
-                if role == "strong" and self.cfg.strong():
-                    chosen = self.cfg.strong()
+                strong_spec = self.cfg.strong()
+                weak_spec = self.cfg.weak()
+                if role == "strong" and strong_spec is not None:
+                    chosen = strong_spec
                     meta = {"route": "capability", "served_by": chosen.role, "model_id": chosen.id, "hint": role}
-                elif role == "weak" and self.cfg.weak():
-                    chosen = self.cfg.weak()
+                elif role == "weak" and weak_spec is not None:
+                    chosen = weak_spec
                     meta = {"route": "capability", "served_by": chosen.role, "model_id": chosen.id, "hint": role}
                 else:
                     chosen, meta = self._capability_pick(messages)
                 chosen = self._prefer_tool_spec(chosen, extra) or chosen
+                if not chosen:
+                    raise RuntimeError("No model configured for capability routing")
                 self._remember_spec(sid, chosen)
             temp = float(temperature) if temperature is not None else chosen.temperature
             mt = int(max_tokens) if max_tokens is not None else chosen.max_tokens

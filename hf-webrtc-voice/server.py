@@ -4,10 +4,11 @@ Supports optional login, chat history, and multi-model selection.
 """
 from flask import Flask, request, jsonify, session
 from flask_cors import CORS
-from flask_socketio import SocketIO, emit
+from flask_socketio import SocketIO, emit  # type: ignore[import-untyped]
 import os
 import sys
 from datetime import timedelta
+from typing import Any, Dict
 
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -35,10 +36,14 @@ MN_CFG = get_multinode_config(default_port=5001, app_name="hf-webrtc-voice")
 apply_flask_multinode(app, MN_CFG)
 CLUSTER = ClusterInfo(MN_CFG, app_name="hf-webrtc-voice")
 
-_socketio_kwargs = {"cors_allowed_origins": "*"}
+_socketio_kwargs: Dict[str, Any] = {"cors_allowed_origins": "*"}
 if MN_CFG.use_redis and MN_CFG.redis_url:
     _socketio_kwargs["message_queue"] = MN_CFG.redis_url
 socketio = SocketIO(app, **_socketio_kwargs)
+
+
+def _sid() -> str:
+    return str(getattr(request, "sid", ""))
 
 DEFAULT_MODEL_NAME = os.getenv(
     "HF_MODEL_NAME", os.getenv("VLLM_MODEL", "")
@@ -94,8 +99,10 @@ def register():
 @app.route("/api/auth/login", methods=["POST"])
 def login():
     data = request.json or {}
-    username = data.get("username")
-    password = data.get("password")
+    username = str(data.get("username") or "")
+    password = str(data.get("password") or "")
+    if not username or not password:
+        return jsonify({"error": "Invalid credentials"}), 401
     session_token = auth_manager.login(username, password)
     if session_token:
         user_id = auth_manager.validate_session(session_token)
@@ -201,8 +208,9 @@ def handle_connect():
 @socketio.on("disconnect")
 def handle_disconnect():
     print("Client disconnected")
-    if request.sid in conversations:
-        del conversations[request.sid]
+    sid = _sid()
+    if sid in conversations:
+        del conversations[sid]
 
 
 @socketio.on("start_conversation")
@@ -214,7 +222,7 @@ def handle_start_conversation(data):
     else:
         conv_id = None
     model_id = data.get("model") or CATALOG.default_id()
-    conversations[request.sid] = {
+    conversations[_sid()] = {
         "id": conv_id,
         "messages": [],
         "model": model_id,
@@ -233,10 +241,11 @@ def handle_voice_message(data):
         emit("error", {"message": "No text provided"})
         return
 
-    if request.sid not in conversations:
+    sid = _sid()
+    if sid not in conversations:
         handle_start_conversation(data)
 
-    conv = conversations[request.sid]
+    conv = conversations[sid]
     if data.get("model"):
         conv["model"] = data["model"]
     model_id = conv.get("model") or CATALOG.default_id()
@@ -247,7 +256,7 @@ def handle_voice_message(data):
     if conv["id"]:
         chat_history.add_message(conv["id"], "user", text)
 
-    session_key = str(conv.get("id") or request.sid)
+    session_key = str(conv.get("id") or sid)
     enrichment = ENRICH.enrich_user_text(text, session_id=session_key)
     web_context = enrichment.context
     if enrichment.search_results or enrichment.search_error:

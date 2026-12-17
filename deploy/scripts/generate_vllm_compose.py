@@ -18,7 +18,14 @@ from __future__ import annotations
 
 import argparse
 import os
+import sys
 from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from shared.deploy.engines import default_reasoning_parser, default_tool_call_parser
 
 
 def env_int(name: str, default: int) -> int:
@@ -86,6 +93,18 @@ def main() -> None:
         "yes",
         "on",
     )
+    raw_tool_parser = os.getenv("VLLM_TOOL_CALL_PARSER", os.getenv("TOOL_CALL_PARSER", "")).strip()
+    if raw_tool_parser.lower() in ("none", "false", "off", "0", "disable", "disabled"):
+        tool_parser = ""
+    else:
+        tool_parser = raw_tool_parser or default_tool_call_parser("vllm", model, image)
+
+    raw_reason_parser = os.getenv("VLLM_REASONING_PARSER", os.getenv("REASONING_PARSER", "")).strip()
+    if raw_reason_parser.lower() in ("none", "false", "off", "0", "disable", "disabled"):
+        reason_parser = ""
+    else:
+        reason_parser = raw_reason_parser or default_reasoning_parser("vllm", model, image)
+
     mooncake_kv = os.getenv("VLLM_MOONCAKE_KV", "false").lower() in (
         "1",
         "true",
@@ -120,6 +139,10 @@ def main() -> None:
         ]
         if enable_prefix:
             cmd.append("--enable-prefix-caching")
+        if tool_parser:
+            cmd.extend(["--enable-auto-tool-choice", "--tool-call-parser", tool_parser])
+        if reason_parser:
+            cmd.extend(["--reasoning-parser", reason_parser])
         # pipeline parallel if >1 (vllm flag name varies; document as env for operator)
         if pp > 1:
             cmd.extend(["--pipeline-parallel-size", str(pp)])
@@ -268,24 +291,24 @@ def main() -> None:
     out.write_text("\n".join(lines) + "\n")
 
     # Also write env snippet for apps
+    env_lines = [
+        f"MODEL_DEPLOY_MODE={mode}",
+        f"VLLM_REPLICA_COUNT={replicas}",
+        f"TENSOR_PARALLEL_SIZE={tp}",
+        f"PIPELINE_PARALLEL_SIZE={pp}",
+        f"GPU_PER_REPLICA={gpus_per}",
+        f"VLLM_MODEL={model}",
+        f"HF_MODEL_NAME={model}",
+        f"BACKEND_URLS={backend_csv}",
+        "LOAD_MODEL_WEIGHTS=false",
+        f"BACKEND_STRATEGY={os.getenv('BACKEND_STRATEGY', 'round_robin')}",
+    ]
+    if tool_parser:
+        env_lines.append(f"VLLM_TOOL_CALL_PARSER={tool_parser}")
+    if reason_parser:
+        env_lines.append(f"VLLM_REASONING_PARSER={reason_parser}")
     env_out = out.with_suffix(".env")
-    env_out.write_text(
-        "\n".join(
-            [
-                f"MODEL_DEPLOY_MODE={mode}",
-                f"VLLM_REPLICA_COUNT={replicas}",
-                f"TENSOR_PARALLEL_SIZE={tp}",
-                f"PIPELINE_PARALLEL_SIZE={pp}",
-                f"GPU_PER_REPLICA={gpus_per}",
-                f"VLLM_MODEL={model}",
-                f"HF_MODEL_NAME={model}",
-                f"BACKEND_URLS={backend_csv}",
-                f"LOAD_MODEL_WEIGHTS=false",
-                f"BACKEND_STRATEGY={os.getenv('BACKEND_STRATEGY', 'round_robin')}",
-            ]
-        )
-        + "\n"
-    )
+    env_out.write_text("\n".join(env_lines) + "\n")
     print(f"Wrote {out}")
     print(f"Wrote {env_out}")
     print(f"BACKEND_URLS={backend_csv}")

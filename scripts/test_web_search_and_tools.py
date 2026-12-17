@@ -16,6 +16,7 @@ from shared.backends.openai_tools import (
     apply_ide_tool_nudge,
     build_passthrough_extra,
     build_tools_extra,
+    extra_has_tools,
     is_tool_continuation,
     is_tool_unsupported_error,
     openai_error_from_upstream,
@@ -24,9 +25,15 @@ from shared.backends.openai_tools import (
     should_bypass_memory_merge,
     should_preserve_client_transcript,
     stable_session_id,
+    strip_tools_from_extra,
 )
 from shared.deploy.config import load_deploy_config
 from shared.deploy.compose_gen import _nim_service_lines, _vllm_service_lines
+from shared.deploy.engines import (
+    default_reasoning_parser,
+    default_tool_call_parser,
+    prefers_model_free_nim,
+)
 
 
 def test_extract_search_query():
@@ -109,11 +116,19 @@ class _Resp:
         return self._payload
 
 
+class _UpstreamExc(Exception):
+    def __init__(self, message: str, response: _Resp):
+        super().__init__(message)
+        self.response = response
+
+
 def test_context_length_error_mapping():
-    exc = Exception("boom")
-    exc.response = _Resp(
-        400,
-        {"error": {"message": "This model's maximum context length is 8192 tokens."}},
+    exc = _UpstreamExc(
+        "boom",
+        _Resp(
+            400,
+            {"error": {"message": "This model's maximum context length is 8192 tokens."}},
+        ),
     )
     body, status = openai_error_from_upstream(exc)
     assert status == 400
@@ -350,27 +365,80 @@ def test_model_free_nim_and_vllm_tool_parser():
     assert '"--tool-call-parser"' in vllm_yaml
     assert '"hermes"' in vllm_yaml
 
+    # Other open-weight families: Model-Free NIM preference + tool & reasoning parsers
+    for mid in (
+        "moonshotai/Kimi-K3",
+        "Qwen/Qwen3-32B",
+        "mistralai/Devstral-Small-2505",
+        "deepseek-ai/DeepSeek-Coder-V2-Instruct",
+        "nvidia/llama-3.3-nemotron-super-49b-v1",
+        "openai/gpt-oss-120b",
+        "THUDM/glm-4-9b-chat",
+        "ibm-granite/granite-3.1-8b-instruct",
+    ):
+        assert prefers_model_free_nim(mid), mid
+
+    assert default_tool_call_parser("vllm", "qwen/qwen3-coder-480b-a35b-instruct") == "qwen3_coder"
+    assert default_tool_call_parser("sglang", "qwen/qwen3-coder-480b-a35b-instruct") == "qwen25"
+    assert default_tool_call_parser("vllm", "meta-llama/Llama-3.3-70B-Instruct") == "llama3_json"
+    assert default_tool_call_parser("sglang", "meta-llama/Llama-3.3-70B-Instruct") == "llama3"
+    assert default_tool_call_parser("vllm", "moonshotai/Kimi-K3") == "kimi_k2"
+    assert default_tool_call_parser("sglang", "moonshotai/Kimi-K3") == "kimi_k2"
+    assert default_tool_call_parser("vllm", "deepseek-ai/DeepSeek-R1") == "deepseek_v3"
+    assert default_tool_call_parser("sglang", "deepseek-ai/DeepSeek-R1") == "deepseekv3"
+    assert default_tool_call_parser("vllm", "mistralai/Devstral-Small-2505") == "mistral"
+    assert default_tool_call_parser("vllm", "openai/gpt-oss-120b") == "openai"
+    assert default_tool_call_parser("sglang", "openai/gpt-oss-120b") == "gpt-oss"
+    assert default_tool_call_parser("vllm", "THUDM/glm-4-9b-chat") == "glm4"
+    assert default_tool_call_parser("vllm", "ibm-granite/granite-3.1-8b-instruct") == "granite"
+    assert default_tool_call_parser("sglang", "ibm-granite/granite-3.1-8b-instruct") == "pythonic"
+
+    # Reasoning parsers for thinking models
+    assert default_reasoning_parser("vllm", "deepseek-ai/DeepSeek-R1") == "deepseek_r1"
+    assert default_reasoning_parser("sglang", "deepseek-ai/DeepSeek-R1") == "deepseek-r1"
+    assert default_reasoning_parser("vllm", "Qwen/Qwen3-32B") == "qwen3"
+    assert default_reasoning_parser("vllm", "Qwen/Qwen3-Coder-30B-A3B-Instruct") == ""
+    r1_cfg = load_deploy_config("vllm", model_id="deepseek-ai/DeepSeek-R1")
+    assert r1_cfg.tool_call_parser == "deepseek_v3"
+    assert r1_cfg.reasoning_parser == "deepseek_r1"
+    r1_yaml = "\n".join(_vllm_service_lines(r1_cfg, "vllm-0", ["0"], 8000))
+    assert '"--reasoning-parser"' in r1_yaml
+    assert '"deepseek_r1"' in r1_yaml
+
 
 def test_tool_unsupported_error_and_escalation_fallback():
     err_msg = (
         "Tool use has not been enabled, because it is unsupported by "
         "qwen/qwen2.5-coder-32b-instruct."
     )
-    exc = Exception("400 Bad Request")
-    exc.response = _Resp(
-        400,
-        {
-            "object": "error",
-            "message": err_msg,
-            "type": "BadRequestError",
-            "param": None,
-            "code": 400,
-        },
+    exc = _UpstreamExc(
+        "400 Bad Request",
+        _Resp(
+            400,
+            {
+                "object": "error",
+                "message": err_msg,
+                "type": "BadRequestError",
+                "param": None,
+                "code": 400,
+            },
+        ),
     )
     assert is_tool_unsupported_error(exc=exc)
     body, status = openai_error_from_upstream(exc)
     assert status == 400
     assert "Model-Free NIM" in body["error"]["message"]
+
+    extra = {
+        "tools": [{"type": "function", "function": {"name": "read_file"}}],
+        "tool_choice": "auto",
+        "top_p": 0.9,
+    }
+    assert extra_has_tools(extra)
+    stripped = strip_tools_from_extra(extra)
+    assert stripped == {"top_p": 0.9}
+    assert not extra_has_tools(stripped)
+    assert strip_tools_from_extra({"tools": extra["tools"]}) is None
 
 
 if __name__ == "__main__":

@@ -9,6 +9,7 @@ from .engines import (
     default_image,
     default_model_id,
     default_port,
+    default_reasoning_parser,
     default_tool_call_parser,
     is_model_free_nim_image,
     nim_model_path as build_nim_model_path,
@@ -227,7 +228,7 @@ def load_deploy_config(
     else:
         tool_parser = default_tool_call_parser(engine, model_id=model, image=resolved_image)
 
-    reason_parser = (
+    raw_reason_parser = (
         reasoning_parser
         if reasoning_parser is not None
         else os.getenv(
@@ -238,6 +239,12 @@ def load_deploy_config(
             ),
         )
     )
+    if (raw_reason_parser or "").strip().lower() in ("none", "false", "off", "0", "disable", "disabled"):
+        reason_parser = ""
+    elif (raw_reason_parser or "").strip():
+        reason_parser = raw_reason_parser.strip()
+    else:
+        reason_parser = default_reasoning_parser(engine, model_id=model, image=resolved_image)
     args = list(extra_args) if extra_args is not None else split_csv(
         os.getenv(
             "NIM_EXTRA_ARGS",

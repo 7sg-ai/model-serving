@@ -122,9 +122,9 @@ def messages_response(
         events = anthropic_message_to_sse(message)
     else:
         upstream = getattr(result, "_anthropic_upstream", None)
-        source = iter_upstream_sse(upstream) if upstream is not None else _iter_response_body(result)
+        raw_source = iter_upstream_sse(upstream) if upstream is not None else _iter_response_body(result)
         events = iter_openai_sse_as_anthropic(
-            source, requested_model=requested, message_id=message_id
+            _iter_text_chunks(raw_source), requested_model=requested, message_id=message_id
         )
 
     def generate():
@@ -145,6 +145,16 @@ def _iter_response_body(result: Any):
     if body is None:
         return iter(())
     return body()
+
+
+def _iter_text_chunks(source: Any):
+    for item in source:
+        if isinstance(item, bytes):
+            yield item.decode("utf-8", errors="ignore")
+        elif isinstance(item, str):
+            yield item
+        elif item is not None:
+            yield str(item)
 
 
 def _chat_once(chat: ChatFn, openai_body: Dict[str, Any]):
