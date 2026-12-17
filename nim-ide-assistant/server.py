@@ -26,6 +26,8 @@ from shared.backends import (
     annotate_model_entry,
     apply_ide_tool_nudge,
     build_passthrough_extra,
+    clamp_max_tokens_for_backend,
+    clamped_max_tokens_from_upstream_error,
     extra_has_tools,
     is_tool_unsupported_error,
     openai_error_from_upstream,
@@ -82,7 +84,7 @@ API_KEY = os.getenv("API_KEY", "")
 # Model Parameters — defaults tuned for complicated coding use cases
 # CONTEXT_WINDOW: total prompt budget the assistant will retain/trim to (1M)
 # MAX_TOKENS: per-response generation limit (long multi-file code answers)
-DEFAULT_MAX_TOKENS = int(os.getenv("MAX_TOKENS", "32768"))
+DEFAULT_MAX_TOKENS = int(os.getenv("MAX_TOKENS", "8192"))
 DEFAULT_TEMPERATURE = float(os.getenv("TEMPERATURE", "0.3"))
 CONTEXT_WINDOW = int(os.getenv("CONTEXT_WINDOW", "1048576"))
 
@@ -306,36 +308,77 @@ def _legacy_upstream_chat(
                     raise
             CLUSTER.backend_pool.mark_success(backend)
             return upstream
+        effective_mt = clamp_max_tokens_for_backend(
+            backend, max_tokens, messages, extra
+        )
         nim_payload = {
             "model": model_name,
             "messages": messages,
             "temperature": temperature,
-            "max_tokens": max_tokens,
+            "max_tokens": effective_mt,
             "stream": False,
         }
         if extra:
             nim_payload.update(extra)
+            nim_payload["max_tokens"] = effective_mt
             nim_payload["stream"] = False
         response = requests.post(backend, json=nim_payload, timeout=REQUEST_TIMEOUT)
         try:
             response.raise_for_status()
         except Exception as exc:
+            retry_mt = clamped_max_tokens_from_upstream_error(
+                exc,
+                effective_mt,
+                messages=messages,
+                extra=extra,
+                backend_key=backend,
+            )
+            if retry_mt is not None and retry_mt < effective_mt:
+                nim_payload["max_tokens"] = retry_mt
+                response = requests.post(
+                    backend, json=nim_payload, timeout=REQUEST_TIMEOUT
+                )
+                try:
+                    response.raise_for_status()
+                except Exception as retry_exc:
+                    exc = retry_exc
+                else:
+                    CLUSTER.backend_pool.mark_success(backend)
+                    return response.json()
             if is_tool_unsupported_error(exc=exc) and extra_has_tools(extra):
                 fallback_payload = {
                     "model": model_name,
                     "messages": messages,
                     "temperature": temperature,
-                    "max_tokens": max_tokens,
+                    "max_tokens": nim_payload["max_tokens"],
                     "stream": False,
                 }
                 cleaned = strip_tools_from_extra(extra)
                 if cleaned:
                     fallback_payload.update(cleaned)
+                    fallback_payload["max_tokens"] = nim_payload["max_tokens"]
                     fallback_payload["stream"] = False
                 response = requests.post(
                     backend, json=fallback_payload, timeout=REQUEST_TIMEOUT
                 )
-                response.raise_for_status()
+                try:
+                    response.raise_for_status()
+                except Exception as fallback_exc:
+                    retry_mt2 = clamped_max_tokens_from_upstream_error(
+                        fallback_exc,
+                        fallback_payload["max_tokens"],
+                        messages=messages,
+                        extra=cleaned,
+                        backend_key=backend,
+                    )
+                    if retry_mt2 is not None and retry_mt2 < fallback_payload["max_tokens"]:
+                        fallback_payload["max_tokens"] = retry_mt2
+                        response = requests.post(
+                            backend, json=fallback_payload, timeout=REQUEST_TIMEOUT
+                        )
+                        response.raise_for_status()
+                    else:
+                        raise
             else:
                 raise
         CLUSTER.backend_pool.mark_success(backend)

@@ -306,20 +306,44 @@ class SwitchyardRouter:
         extra: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         """Non-stream JSON proxy to switchyard-server."""
+        from shared.backends.openai_tools import (
+            clamp_max_tokens_for_backend,
+            clamped_max_tokens_from_upstream_error,
+        )
+
         url = self._external_chat_url()
+        effective_mt = clamp_max_tokens_for_backend(
+            url, max_tokens, messages, extra
+        )
         payload = {
             "model": model or self.cfg.route_id,
             "messages": messages,
             "temperature": temperature,
-            "max_tokens": max_tokens,
+            "max_tokens": effective_mt,
             "stream": False,
         }
         if extra:
             payload.update(extra)
+            payload["max_tokens"] = effective_mt
             payload["stream"] = False
         headers = self._external_headers()
         resp = requests.post(url, json=payload, headers=headers, timeout=300)
-        resp.raise_for_status()
+        try:
+            resp.raise_for_status()
+        except Exception as exc:
+            retry_mt = clamped_max_tokens_from_upstream_error(
+                exc,
+                effective_mt,
+                messages=messages,
+                extra=extra,
+                backend_key=url,
+            )
+            if retry_mt is not None and retry_mt < effective_mt:
+                payload["max_tokens"] = retry_mt
+                resp = requests.post(url, json=payload, headers=headers, timeout=300)
+                resp.raise_for_status()
+            else:
+                raise
         data = resp.json()
         if isinstance(data, dict):
             data.setdefault(
@@ -544,7 +568,7 @@ class SwitchyardRouter:
         ):
             model = requested_model or self.cfg.route_id
             temp = 0.3 if temperature is None else temperature
-            mt = 32768 if max_tokens is None else max_tokens
+            mt = 8192 if max_tokens is None else max_tokens
             data = self._proxy_external(
                 messages,
                 model=model,
@@ -597,7 +621,7 @@ class SwitchyardRouter:
                 weak_spec.temperature if weak_spec is not None else 0.3
             )
             mt = int(max_tokens) if max_tokens is not None else (
-                weak_spec.max_tokens if weak_spec is not None else 32768
+                weak_spec.max_tokens if weak_spec is not None else 8192
             )
             resp, text, spec = self._capability_route(
                 messages,
@@ -612,7 +636,7 @@ class SwitchyardRouter:
 
         if strategy == "random":
             temp = float(temperature) if temperature is not None else 0.3
-            mt = int(max_tokens) if max_tokens is not None else 32768
+            mt = int(max_tokens) if max_tokens is not None else 8192
             resp, text, spec = self._random_route(
                 messages,
                 temp,
@@ -754,7 +778,7 @@ class SwitchyardRouter:
         if self.cfg.strategy == "external":
             model = requested_model or self.cfg.route_id
             temp = 0.3 if temperature is None else float(temperature)
-            mt = 32768 if max_tokens is None else int(max_tokens)
+            mt = 8192 if max_tokens is None else int(max_tokens)
             upstream = self._proxy_external_stream(
                 messages,
                 model=model,

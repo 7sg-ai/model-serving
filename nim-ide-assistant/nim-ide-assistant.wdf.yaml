@@ -82,7 +82,7 @@ scenarios:
           - name: AUTO_DEPLOY_MODEL
             value: 'false'
           - name: MAX_TOKENS
-            value: '32768'
+            value: '8192'
           - name: TEMPERATURE
             value: '0.3'
           - name: CONTEXT_WINDOW
@@ -121,7 +121,7 @@ scenarios:
           - name: AUTO_DEPLOY_MODEL
             value: 'false'
           - name: MAX_TOKENS
-            value: '32768'
+            value: '8192'
           - name: TEMPERATURE
             value: '0.3'
           - name: CONTEXT_WINDOW
@@ -160,7 +160,7 @@ scenarios:
           - name: AUTO_DEPLOY_MODEL
             value: 'false'
           - name: MAX_TOKENS
-            value: '32768'
+            value: '8192'
           - name: TEMPERATURE
             value: '0.3'
           - name: CONTEXT_WINDOW
@@ -281,7 +281,7 @@ scenarios:
           - name: PORT
             value: '8080'
           - name: MAX_TOKENS
-            value: '32768'
+            value: '8192'
           - name: TEMPERATURE
             value: '0.3'
           - name: CONTEXT_WINDOW
@@ -332,7 +332,7 @@ scenarios:
           - name: PORT
             value: '8080'
           - name: MAX_TOKENS
-            value: '32768'
+            value: '8192'
           - name: TEMPERATURE
             value: '0.3'
           - name: CONTEXT_WINDOW
@@ -383,7 +383,7 @@ scenarios:
           - name: PORT
             value: '8080'
           - name: MAX_TOKENS
-            value: '32768'
+            value: '8192'
           - name: TEMPERATURE
             value: '0.3'
           - name: CONTEXT_WINDOW
@@ -439,7 +439,7 @@ scenarios:
           - name: AUTO_DEPLOY_MODEL
             value: 'false'
           - name: MAX_TOKENS
-            value: '32768'
+            value: '8192'
           - name: TEMPERATURE
             value: '0.3'
           - name: CONTEXT_WINDOW
@@ -478,7 +478,7 @@ scenarios:
           - name: AUTO_DEPLOY_MODEL
             value: 'false'
           - name: MAX_TOKENS
-            value: '32768'
+            value: '8192'
           - name: TEMPERATURE
             value: '0.3'
           - name: CONTEXT_WINDOW
@@ -517,7 +517,7 @@ scenarios:
           - name: AUTO_DEPLOY_MODEL
             value: 'false'
           - name: MAX_TOKENS
-            value: '32768'
+            value: '8192'
           - name: TEMPERATURE
             value: '0.3'
           - name: CONTEXT_WINDOW

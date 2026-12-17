@@ -157,14 +157,25 @@ class ModelClient:
                 f"No backend URL configured for model '{self.spec.name}' ({self.spec.id})"
             )
 
+        from shared.backends.openai_tools import (
+            clamp_max_tokens_for_backend,
+            clamped_max_tokens_from_upstream_error,
+        )
+
+        raw_mt = self.spec.max_tokens if max_tokens is None else int(max_tokens)
+        effective_mt = clamp_max_tokens_for_backend(
+            url, raw_mt, messages, extra
+        )
+
         payload = self._build_payload(
             messages,
             temperature=temperature,
-            max_tokens=max_tokens,
+            max_tokens=effective_mt,
             stream=False,
             extra=extra,
             model_id_override=model_id_override,
         )
+        payload["max_tokens"] = effective_mt
         headers = self._headers()
 
         try:
@@ -174,7 +185,33 @@ class ModelClient:
                 headers=headers,
                 timeout=self.spec.request_timeout,
             )
-            resp.raise_for_status()
+            try:
+                resp.raise_for_status()
+            except Exception as exc:
+                retry_mt = clamped_max_tokens_from_upstream_error(
+                    exc,
+                    effective_mt,
+                    messages=messages,
+                    extra=extra,
+                    backend_key=url,
+                )
+                if retry_mt is not None and retry_mt < effective_mt:
+                    logger.warning(
+                        "Switchyard backend %s rejected max_tokens=%s due to context limit; retrying with max_tokens=%s",
+                        url,
+                        effective_mt,
+                        retry_mt,
+                    )
+                    payload["max_tokens"] = retry_mt
+                    resp = requests.post(
+                        url,
+                        json=payload,
+                        headers=headers,
+                        timeout=self.spec.request_timeout,
+                    )
+                    resp.raise_for_status()
+                else:
+                    raise
             self.pool.mark_success(url)
             data = resp.json()
             if isinstance(data, dict):

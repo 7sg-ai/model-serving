@@ -30,6 +30,7 @@ _OWNED_BODY_FIELDS = frozenset(
         "messages",
         "temperature",
         "max_tokens",
+        "max_completion_tokens",
         "stream",
         "user",
         "conversation_id",
@@ -52,6 +53,108 @@ _TOOL_UNSUPPORTED_RE = re.compile(
     r"--tool-call-parser to be set",
     re.IGNORECASE,
 )
+
+_MAX_CONTEXT_LEN_RE = re.compile(
+    r"(?:maximum context length (?:is|of)\s*(\d+)\s*tokens|"
+    r"context window (?:is|of)\s*(\d+)\s*tokens|"
+    r"max_model_len\s*[=:]\s*(\d+))",
+    re.IGNORECASE,
+)
+
+_MSG_AND_COMPLETION_TOKENS_RE = re.compile(
+    r"(?:\((\d+)\s+in the messages,\s*(\d+)\s+in the completion\)|"
+    r"(\d+)\s+tokens from the input messages and\s+(\d+)\s+tokens for the completion)",
+    re.IGNORECASE,
+)
+
+_PROMPT_TOKENS_ONLY_RE = re.compile(
+    r"(?:request has\s+(\d+)\s+input tokens|"
+    r"messages resulted in\s+(\d+)\s+tokens|"
+    r"\((\d+)\s+in the messages\b|"
+    r"prompt[_ ]tokens\s*[:=]\s*(\d+))",
+    re.IGNORECASE,
+)
+
+# Learned upstream context window per backend endpoint (e.g. when NIM/vLLM/SGLang
+# serves a 32768-token model while the proxy defaults CONTEXT_WINDOW to 1M).
+_BACKEND_CONTEXT_LIMITS: Dict[str, int] = {}
+
+
+def record_backend_context_limit(backend_key: str, max_context: int) -> None:
+    """Remember an upstream endpoint's actual maximum context length."""
+    key = (backend_key or "").strip().rstrip("/")
+    if key and int(max_context) > 0:
+        _BACKEND_CONTEXT_LIMITS[key] = int(max_context)
+
+
+def get_backend_context_limit(backend_key: str) -> Optional[int]:
+    """Return the learned maximum context length for `backend_key`, if any."""
+    key = (backend_key or "").strip().rstrip("/")
+    return _BACKEND_CONTEXT_LIMITS.get(key) if key else None
+
+
+def clear_backend_context_limits() -> None:
+    """Clear learned upstream context limits (used in tests)."""
+    _BACKEND_CONTEXT_LIMITS.clear()
+
+
+def estimate_request_tokens(
+    messages: Optional[Sequence[Dict[str, Any]]] = None,
+    extra: Optional[Dict[str, Any]] = None,
+) -> int:
+    """Conservative token estimate for messages + tool definitions."""
+    total_chars = 0
+    for m in messages or []:
+        if not isinstance(m, dict):
+            continue
+        for field_name in ("content", "reasoning_content", "tool_calls", "function_call"):
+            val = m.get(field_name)
+            if val is None:
+                continue
+            if isinstance(val, str):
+                total_chars += len(val)
+            else:
+                try:
+                    total_chars += len(json.dumps(val, ensure_ascii=False))
+                except (TypeError, ValueError):
+                    total_chars += len(str(val))
+        total_chars += 16  # per-message chat template overhead
+    if isinstance(extra, dict) and extra.get("tools"):
+        try:
+            total_chars += len(json.dumps(extra["tools"], ensure_ascii=False))
+        except (TypeError, ValueError):
+            total_chars += len(str(extra["tools"]))
+    return max(1, total_chars // 4) + 32
+
+
+def clamp_max_tokens_for_backend(
+    backend_key: str,
+    max_tokens: int,
+    messages: Optional[Sequence[Dict[str, Any]]] = None,
+    extra: Optional[Dict[str, Any]] = None,
+    *,
+    safety_margin: int = 128,
+    min_tokens: int = 16,
+) -> int:
+    """
+    Pre-clamp `max_tokens` when we already know `backend_key`'s real context limit.
+
+    Leaves at least `min_tokens` so truly oversized prompts still trigger the
+    upstream context_length_exceeded error for client-side history compaction.
+    """
+    mt = max(1, int(max_tokens))
+    limit = get_backend_context_limit(backend_key)
+    if not limit or limit <= 0:
+        return mt
+    est_prompt = estimate_request_tokens(messages, extra)
+    if est_prompt + mt <= limit - safety_margin:
+        return mt
+    available = limit - est_prompt - safety_margin
+    if available < min_tokens:
+        # Still cap below `limit` if `mt >= limit`, otherwise keep `min_tokens`
+        return min(mt, max(min_tokens, limit - safety_margin))
+    return min(mt, available)
+
 
 
 def _env_bool(name: str, default: bool = False) -> bool:
@@ -351,6 +454,115 @@ def is_context_length_error(
     if status == 413 and re.search(r"token|context|length", blob, re.IGNORECASE):
         return True
     return False
+
+
+def parse_upstream_context_overflow(
+    message: str = "",
+    payload: Any = None,
+    exc: Optional[BaseException] = None,
+) -> Optional[Tuple[int, Optional[int], Optional[int]]]:
+    """
+    Extract `(max_context, prompt_tokens, completion_tokens)` from an upstream
+    vLLM / SGLang / NIM context-length error response when present.
+    """
+    parts = [message or "", _error_blob(payload)]
+    if exc is not None:
+        parts.append(str(exc))
+        response = getattr(exc, "response", None)
+        if response is not None:
+            try:
+                parts.append(_error_blob(response.json()))
+            except Exception:
+                try:
+                    parts.append(response.text or "")
+                except Exception:
+                    pass
+    blob = " ".join(p for p in parts if p)
+    if not blob:
+        return None
+
+    ctx_match = _MAX_CONTEXT_LEN_RE.search(blob)
+    if not ctx_match:
+        return None
+    max_context = int(next(g for g in ctx_match.groups() if g is not None))
+
+    prompt_tokens: Optional[int] = None
+    completion_tokens: Optional[int] = None
+
+    both_match = _MSG_AND_COMPLETION_TOKENS_RE.search(blob)
+    if both_match:
+        groups = [g for g in both_match.groups() if g is not None]
+        if len(groups) >= 2:
+            prompt_tokens = int(groups[0])
+            completion_tokens = int(groups[1])
+    if prompt_tokens is None:
+        p_match = _PROMPT_TOKENS_ONLY_RE.search(blob)
+        if p_match:
+            p_str = next((g for g in p_match.groups() if g is not None), None)
+            if p_str is not None:
+                prompt_tokens = int(p_str)
+
+    return max_context, prompt_tokens, completion_tokens
+
+
+def clamped_max_tokens_from_upstream_error(
+    exc: Optional[BaseException] = None,
+    current_max_tokens: Optional[int] = None,
+    *,
+    message: str = "",
+    payload: Any = None,
+    messages: Optional[Sequence[Dict[str, Any]]] = None,
+    extra: Optional[Dict[str, Any]] = None,
+    backend_key: str = "",
+    safety_margin: int = 64,
+    min_tokens: int = 16,
+) -> Optional[int]:
+    """
+    When an upstream rejects a request solely because `prompt_tokens + max_tokens`
+    exceeds the model's `max_context` (even though `prompt_tokens` fits), return
+    a clamped `max_tokens` budget so the caller can transparently retry.
+
+    Returns `None` when the prompt itself fills/exceeds `max_context` so the
+    error surfaces as `context_length_exceeded` for IDE conversation compaction.
+    """
+    parsed = parse_upstream_context_overflow(message=message, payload=payload, exc=exc)
+    if parsed is None:
+        return None
+    max_context, prompt_tokens, completion_tokens = parsed
+    if max_context <= 0:
+        return None
+
+    if backend_key:
+        record_backend_context_limit(backend_key, max_context)
+
+    effective_current = (
+        int(current_max_tokens)
+        if current_max_tokens is not None
+        else completion_tokens
+    )
+
+    if prompt_tokens is None and (messages or extra):
+        prompt_tokens = estimate_request_tokens(messages, extra)
+
+    if prompt_tokens is None:
+        if effective_current is not None and effective_current >= max_context:
+            fallback = max(min_tokens, max_context // 2)
+            return fallback if fallback < effective_current else None
+        return None
+
+    remaining = max_context - prompt_tokens
+    if remaining < min_tokens:
+        # Prompt alone leaves no room for a completion; cannot fix by clamping max_tokens.
+        return None
+
+    budget = remaining - safety_margin
+    if budget < min_tokens:
+        budget = max(1, remaining - 8)
+
+    if effective_current is not None and budget >= effective_current:
+        return None
+    return int(budget)
+
 
 
 def is_tool_unsupported_error(

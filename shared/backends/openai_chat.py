@@ -119,15 +119,25 @@ def chat_completions(
     if not endpoint:
         raise ValueError("chat_completions: empty url")
 
+    from .openai_tools import (
+        clamp_max_tokens_for_backend,
+        clamped_max_tokens_from_upstream_error,
+    )
+
+    effective_mt = clamp_max_tokens_for_backend(
+        endpoint, max_tokens, messages, extra
+    )
+
     payload: Dict[str, Any] = {
         "model": model,
         "messages": messages,
         "temperature": temperature,
-        "max_tokens": max_tokens,
+        "max_tokens": effective_mt,
         "stream": False,
     }
     if extra:
         payload.update(extra)
+        payload["max_tokens"] = effective_mt
 
     headers = {"Content-Type": "application/json"}
     key = (api_key or os.getenv("VLLM_API_KEY", os.getenv("OPENAI_API_KEY", ""))).strip()
@@ -136,7 +146,28 @@ def chat_completions(
 
     http = session or requests
     resp = http.post(endpoint, json=payload, headers=headers, timeout=timeout)
-    resp.raise_for_status()
+    try:
+        resp.raise_for_status()
+    except Exception as exc:
+        retry_mt = clamped_max_tokens_from_upstream_error(
+            exc,
+            effective_mt,
+            messages=messages,
+            extra=extra,
+            backend_key=endpoint,
+        )
+        if retry_mt is not None and retry_mt < effective_mt:
+            logger.warning(
+                "Upstream %s rejected max_tokens=%s due to context limit; retrying with max_tokens=%s",
+                endpoint,
+                effective_mt,
+                retry_mt,
+            )
+            payload["max_tokens"] = retry_mt
+            resp = http.post(endpoint, json=payload, headers=headers, timeout=timeout)
+            resp.raise_for_status()
+        else:
+            raise
     data = resp.json()
     if not isinstance(data, dict):
         raise RuntimeError(f"Unexpected response type from {endpoint}: {type(data)}")

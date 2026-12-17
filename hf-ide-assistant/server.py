@@ -86,7 +86,7 @@ API_KEY = os.getenv("API_KEY", "")
 VLLM_API_KEY = os.getenv("VLLM_API_KEY", os.getenv("OPENAI_API_KEY", ""))
 REQUEST_TIMEOUT = float(os.getenv("VLLM_TIMEOUT", os.getenv("REQUEST_TIMEOUT", "300")))
 
-DEFAULT_MAX_TOKENS = int(os.getenv("MAX_TOKENS", "32768"))
+DEFAULT_MAX_TOKENS = int(os.getenv("MAX_TOKENS", "8192"))
 DEFAULT_TEMPERATURE = float(os.getenv("TEMPERATURE", "0.3"))
 CONTEXT_WINDOW = int(os.getenv("CONTEXT_WINDOW", "1048576"))
 EFFECTIVE_CONTEXT_WINDOW = int(

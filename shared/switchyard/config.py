@@ -116,7 +116,7 @@ class ModelSpec:
     role: str = "general"
 
     # Generation defaults (override global server defaults per model)
-    max_tokens: int = 32768
+    max_tokens: int = 8192
     temperature: float = 0.3
     context_window: int = 1048576
     request_timeout: int = 300
@@ -425,7 +425,7 @@ def model_spec_from_dict(raw: Dict[str, Any], index: int = 0) -> ModelSpec:
         name=name,
         id=model_id,
         role=role,
-        max_tokens=int(raw.get("max_tokens", _env_int("MAX_TOKENS", 32768))),
+        max_tokens=int(raw.get("max_tokens", _env_int("MAX_TOKENS", 8192))),
         temperature=float(raw.get("temperature", _env_float("TEMPERATURE", 0.3))),
         context_window=int(raw.get("context_window", _env_int("CONTEXT_WINDOW", 1048576))),
         request_timeout=int(raw.get("request_timeout", _env_int("REQUEST_TIMEOUT", 300))),

@@ -16,10 +16,15 @@ from shared.backends.openai_tools import (
     apply_ide_tool_nudge,
     build_passthrough_extra,
     build_tools_extra,
+    clamp_max_tokens_for_backend,
+    clamped_max_tokens_from_upstream_error,
+    clear_backend_context_limits,
     extra_has_tools,
+    get_backend_context_limit,
     is_tool_continuation,
     is_tool_unsupported_error,
     openai_error_from_upstream,
+    parse_upstream_context_overflow,
     request_has_tools,
     resolve_max_tokens,
     should_bypass_memory_merge,
@@ -446,6 +451,71 @@ def test_tool_unsupported_error_and_escalation_fallback():
     assert strip_tools_from_extra({"tools": extra["tools"]}) is None
 
 
+def test_upstream_context_overflow_clamping():
+    clear_backend_context_limits()
+    err_msg = (
+        "This model's maximum context length is 32768 tokens. "
+        "However, you requested 33653 tokens (885 in the messages, 32768 in the completion). "
+        "Please reduce the length of the messages or completion."
+    )
+    exc = _UpstreamExc(
+        "400 Bad Request",
+        _Resp(
+            400,
+            {
+                "error": {
+                    "message": err_msg,
+                    "type": "invalid_request_error",
+                    "code": "context_length_exceeded",
+                }
+            },
+        ),
+    )
+    parsed = parse_upstream_context_overflow(exc=exc)
+    assert parsed == (32768, 885, 32768)
+
+    backend_url = "http://nim-server.model-serving.svc:8000/v1/chat/completions"
+    clamped = clamped_max_tokens_from_upstream_error(
+        exc,
+        32768,
+        backend_key=backend_url,
+    )
+    # 32768 - 885 - 64 (safety margin) == 31819
+    assert clamped == 31819
+    assert get_backend_context_limit(backend_url) == 32768
+
+    # Subsequent requests to the same backend pre-clamp max_tokens=32768 below 32768
+    pre_clamped = clamp_max_tokens_for_backend(
+        backend_url,
+        32768,
+        messages=[{"role": "user", "content": "hello world " * 200}],
+    )
+    assert pre_clamped < 32768
+
+    # Genuine prompt overflow (prompt alone >= max_context) must NOT clamp, so
+    # context_length_exceeded still reaches the IDE client for compaction.
+    prompt_overflow_exc = _UpstreamExc(
+        "400 Bad Request",
+        _Resp(
+            400,
+            {
+                "error": {
+                    "message": (
+                        "This model's maximum context length is 32768 tokens. "
+                        "However, you requested 41192 tokens (33000 in the messages, 8192 in the completion)."
+                    )
+                }
+            },
+        ),
+    )
+    assert clamped_max_tokens_from_upstream_error(prompt_overflow_exc, 8192) is None
+
+    # max_completion_tokens is owned by the proxy and must not leak via build_passthrough_extra
+    extra = build_passthrough_extra({"max_completion_tokens": 32768, "top_p": 0.9})
+    assert "max_completion_tokens" not in extra
+    clear_backend_context_limits()
+
+
 if __name__ == "__main__":
     test_extract_search_query()
     test_parse_ddg_html()
@@ -459,4 +529,5 @@ if __name__ == "__main__":
     test_stream_recovers_cut_json_without_relabeling()
     test_model_free_nim_and_vllm_tool_parser()
     test_tool_unsupported_error_and_escalation_fallback()
+    test_upstream_context_overflow_clamping()
     print("all tests passed")

@@ -85,15 +85,25 @@ def post_chat_stream(
     if not endpoint:
         raise ValueError("post_chat_stream: empty url")
 
+    from .openai_tools import (
+        clamp_max_tokens_for_backend,
+        clamped_max_tokens_from_upstream_error,
+    )
+
+    effective_mt = clamp_max_tokens_for_backend(
+        endpoint, max_tokens, messages, extra
+    )
+
     payload: Dict[str, Any] = {
         "model": model,
         "messages": messages,
         "temperature": temperature,
-        "max_tokens": max_tokens,
+        "max_tokens": effective_mt,
         "stream": True,
     }
     if extra:
         payload.update(extra)
+        payload["max_tokens"] = effective_mt
         payload["stream"] = True
 
     hdrs = {"Content-Type": "application/json", "Accept": "text/event-stream"}
@@ -113,7 +123,42 @@ def post_chat_stream(
         timeout=(connect_t, read_t),
         stream=True,
     )
-    resp.raise_for_status()
+    try:
+        resp.raise_for_status()
+    except Exception as exc:
+        retry_mt = clamped_max_tokens_from_upstream_error(
+            exc,
+            effective_mt,
+            messages=messages,
+            extra=extra,
+            backend_key=endpoint,
+        )
+        if retry_mt is not None and retry_mt < effective_mt:
+            try:
+                resp.close()
+            except Exception:
+                pass
+            logger.warning(
+                "Streaming upstream %s rejected max_tokens=%s due to context limit; retrying with max_tokens=%s",
+                endpoint,
+                effective_mt,
+                retry_mt,
+            )
+            payload["max_tokens"] = retry_mt
+            resp = http.post(
+                endpoint,
+                json=payload,
+                headers=hdrs,
+                timeout=(connect_t, read_t),
+                stream=True,
+            )
+            resp.raise_for_status()
+            return resp
+        try:
+            resp.close()
+        except Exception:
+            pass
+        raise
     return resp
 
 
