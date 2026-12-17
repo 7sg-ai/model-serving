@@ -22,7 +22,6 @@ logger = logging.getLogger(__name__)
 
 SSE_HEADERS = {
     "Cache-Control": "no-cache",
-    "Connection": "keep-alive",
     "X-Accel-Buffering": "no",
 }
 
@@ -232,7 +231,7 @@ def flask_sse_from_upstream(
     status: int = 200,
 ):
     """Flask Response that proxies upstream OpenAI SSE."""
-    from flask import Response, stream_with_context
+    from flask import Response
 
     collected: List[str] = []
 
@@ -250,15 +249,8 @@ def flask_sse_from_upstream(
                 except Exception:
                     logger.debug("on_complete failed", exc_info=True)
 
-    try:
-        from flask import has_request_context
-
-        body = stream_with_context(generate()) if has_request_context() else generate()
-    except Exception:
-        body = generate()
-
     return Response(
-        body,
+        generate(),
         status=status,
         mimetype="text/event-stream",
         headers=dict(SSE_HEADERS),
@@ -418,7 +410,7 @@ def flask_sse_from_completion(
     chunk_chars: int = 48,
 ):
     """Flask SSE response synthesized from a full chat.completion dict."""
-    from flask import Response, stream_with_context
+    from flask import Response
 
     text = ""
     try:
@@ -439,15 +431,8 @@ def flask_sse_from_completion(
                 except Exception:
                     logger.debug("on_complete failed", exc_info=True)
 
-    try:
-        from flask import has_request_context
-
-        body = stream_with_context(generate()) if has_request_context() else generate()
-    except Exception:
-        body = generate()
-
     return Response(
-        body,
+        generate(),
         status=200,
         mimetype="text/event-stream",
         headers=dict(SSE_HEADERS),

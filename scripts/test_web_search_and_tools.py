@@ -516,6 +516,105 @@ def test_upstream_context_overflow_clamping():
     clear_backend_context_limits()
 
 
+def test_waitress_wsgi_sse_headers_and_anthropic_stream():
+    from wsgiref.util import is_hop_by_hop
+    from wsgiref.validate import validator
+    from flask import Flask, request
+    from shared.backends.streaming import (
+        SSE_HEADERS,
+        flask_sse_from_completion,
+        flask_sse_from_upstream,
+        tag_anthropic_completion,
+        tag_anthropic_upstream,
+    )
+    from shared.backends.anthropic_flask import messages_response
+
+    # PEP 3333 / Waitress: no hop-by-hop headers (like Connection: keep-alive) in SSE_HEADERS
+    for hdr in SSE_HEADERS:
+        assert not is_hop_by_hop(hdr), f"Hop-by-hop header forbidden by WSGI/Waitress: {hdr}"
+
+    class _FakeUpstream:
+        def __init__(self):
+            self.chunks = [
+                b'data: {"choices":[{"delta":{"content":"Hello"},"finish_reason":null}]}\n\n',
+                b'data: {"choices":[{"delta":{"content":" world"},"finish_reason":"stop"}]}\n\n',
+                b"data: [DONE]\n\n",
+            ]
+            self.closed = False
+
+        def iter_content(self, chunk_size=1024):
+            if self.closed:
+                raise ValueError("I/O operation on closed file.")
+            yield from self.chunks
+
+        def close(self):
+            self.closed = True
+
+    app = Flask(__name__)
+
+    @app.route("/v1/chat/completions", methods=["POST"])
+    def chat_ep():
+        up = _FakeUpstream()
+        return tag_anthropic_upstream(flask_sse_from_upstream(up), up)
+
+    def _unwrap_chat(openai_body):
+        with app.test_request_context(
+            "/v1/chat/completions", method="POST", json=openai_body
+        ):
+            return chat_ep()
+
+    @app.route("/v1/messages", methods=["POST"])
+    def messages_ep():
+        return messages_response(request, _unwrap_chat, default_model="qwen/qwen2.5-coder-32b-instruct")
+
+    # Wrap with wsgiref.validate.validator which enforces PEP 3333 hop-by-hop rules like Waitress
+    app.wsgi_app = validator(app.wsgi_app)  # type: ignore[method-assign]
+
+    with app.test_client() as client:
+        r1 = client.post(
+            "/v1/chat/completions",
+            json={"model": "qwen/qwen2.5-coder-32b-instruct", "messages": [{"role": "user", "content": "hi"}], "stream": True},
+        )
+        assert r1.status_code == 200
+        assert b"Hello" in r1.data and b"data: [DONE]" in r1.data
+        r1.close()
+
+        # Also test /v1/messages with stream=True and prior thinking block (triggers _has_reasoning)
+        r2 = client.post(
+            "/v1/messages",
+            json={
+                "model": "qwen/qwen2.5-coder-32b-instruct",
+                "stream": True,
+                "messages": [
+                    {"role": "user", "content": "hi"},
+                    {
+                        "role": "assistant",
+                        "content": [
+                            {"type": "thinking", "thinking": "prior thought"},
+                            {"type": "text", "text": "hello"},
+                        ],
+                    },
+                    {"role": "user", "content": "follow up"},
+                ],
+            },
+        )
+        assert r2.status_code == 200
+        text = r2.data.decode("utf-8")
+        assert "event: message_start" in text
+        assert "Hello" in text and " world" in text
+        assert "event: message_stop" in text
+        r2.close()
+
+        # Also verify synthesized completion SSE passes WSGI validator
+        comp = {
+            "id": "chatcmpl-1",
+            "choices": [{"message": {"role": "assistant", "content": "synth"}, "finish_reason": "stop"}],
+        }
+        resp_synth = tag_anthropic_completion(flask_sse_from_completion(comp, model="test"), comp)
+        for hdr, _ in resp_synth.headers:
+            assert not is_hop_by_hop(hdr), f"Hop-by-hop header in synthesized SSE: {hdr}"
+
+
 if __name__ == "__main__":
     test_extract_search_query()
     test_parse_ddg_html()
@@ -530,4 +629,5 @@ if __name__ == "__main__":
     test_model_free_nim_and_vllm_tool_parser()
     test_tool_unsupported_error_and_escalation_fallback()
     test_upstream_context_overflow_clamping()
+    test_waitress_wsgi_sse_headers_and_anthropic_stream()
     print("all tests passed")

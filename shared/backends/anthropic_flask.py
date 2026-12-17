@@ -88,7 +88,7 @@ def messages_response(
     synthesized OpenAI SSE response is unwrapped via its completion when the
     caller sets ``response._anthropic_completion``.
     """
-    from flask import Response, jsonify, stream_with_context
+    from flask import Response, jsonify
 
     body = req.json or {}
     if not isinstance(body, dict) or not body.get("messages"):
@@ -132,7 +132,7 @@ def messages_response(
             yield event
 
     return Response(
-        stream_with_context(generate()),
+        generate(),
         status=200,
         mimetype="text/event-stream",
         headers=dict(SSE_HEADERS),
@@ -175,7 +175,7 @@ def _chat_once(chat: ChatFn, openai_body: Dict[str, Any]):
                 exc = retry_exc
         payload, status = anthropic_error(str(exc), error_type="api_error", status=502)
         return _ERROR, jsonify(payload), status
-    if _reasoning_rejected(result) and _has_reasoning(openai_body):
+    if _has_reasoning(openai_body) and _reasoning_rejected(result):
         return chat(strip_reasoning_content(openai_body))
     return result
 
@@ -188,14 +188,14 @@ def _has_reasoning(body: Dict[str, Any]) -> bool:
 
 
 def _reasoning_rejected(result: Any) -> bool:
+    if isinstance(result, BaseException):
+        blob = str(result).lower()
+        return "reasoning_content" in blob or "reasoning content" in blob
     status = getattr(result, "status_code", None)
-    text = ""
-    if isinstance(result, BaseException):
-        text = str(result)
-    else:
-        text = str(getattr(result, "data", None) or getattr(result, "get_data", lambda: b"")() or "")
+    if status != 400:
+        return False
+    if getattr(result, "is_streamed", False) or getattr(result, "mimetype", "") == "text/event-stream":
+        return False
+    text = str(getattr(result, "data", None) or getattr(result, "get_data", lambda: b"")() or "")
     blob = text.lower()
-    rejected = "reasoning_content" in blob or "reasoning content" in blob
-    if isinstance(result, BaseException):
-        return rejected
-    return status == 400 and rejected
+    return "reasoning_content" in blob or "reasoning content" in blob
