@@ -334,6 +334,7 @@ def test_model_free_nim_and_vllm_tool_parser():
     # SGLang Model-Free NIM is selected by default for qwen/qwen2.5-coder-32b-instruct
     nim_cfg = load_deploy_config("nim", model_id="qwen/qwen2.5-coder-32b-instruct")
     assert nim_cfg.model_free_nim()
+    assert nim_cfg.vllm_max_model_len == 1048576
     assert "sglang-model-free-nim" in nim_cfg.image
     assert nim_cfg.nim_model_path == "hf://Qwen/Qwen2.5-Coder-32B-Instruct"
     assert nim_cfg.nim_served_model_name == "qwen/qwen2.5-coder-32b-instruct"
@@ -341,6 +342,7 @@ def test_model_free_nim_and_vllm_tool_parser():
     nim_yaml = "\n".join(_nim_service_lines(nim_cfg, "nim-0", ["0"], 8000))
     assert 'NIM_MODEL_PATH: "hf://Qwen/Qwen2.5-Coder-32B-Instruct"' in nim_yaml
     assert 'NIM_SERVED_MODEL_NAME: "qwen/qwen2.5-coder-32b-instruct"' in nim_yaml
+    assert 'NIM_MAX_MODEL_LEN: "1048576"' in nim_yaml
     assert 'NIM_PASSTHROUGH_ARGS: "--tool-call-parser qwen25"' in nim_yaml
     assert "--enable-auto-tool-choice" not in nim_yaml
 
@@ -359,8 +361,11 @@ def test_model_free_nim_and_vllm_tool_parser():
 
     # Community vLLM adds --enable-auto-tool-choice and --tool-call-parser hermes
     vllm_cfg = load_deploy_config("vllm", model_id="Qwen/Qwen2.5-Coder-32B-Instruct")
+    assert vllm_cfg.vllm_max_model_len == 1048576
     assert vllm_cfg.tool_call_parser == "hermes"
     vllm_yaml = "\n".join(_vllm_service_lines(vllm_cfg, "vllm-0", ["0"], 8000))
+    assert '"--max-model-len"' in vllm_yaml
+    assert '"1048576"' in vllm_yaml
     assert '"--enable-auto-tool-choice"' in vllm_yaml
     assert '"--tool-call-parser"' in vllm_yaml
     assert '"hermes"' in vllm_yaml

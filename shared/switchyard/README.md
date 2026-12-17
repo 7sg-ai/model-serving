@@ -66,7 +66,7 @@ SWITCHYARD_CONFIG=./switchyard-models.json
       "role": "weak",
       "max_tokens": 8192,
       "temperature": 0.3,
-      "context_window": 131072,
+      "context_window": 1048576,
       "deployment": {
         "backend_url": "http://nim-8b:8000/v1/chat/completions",
         "cuda_visible_devices": "0",
@@ -79,7 +79,7 @@ SWITCHYARD_CONFIG=./switchyard-models.json
       "id": "meta/llama-3.1-70b-instruct",
       "role": "strong",
       "max_tokens": 32768,
-      "context_window": 131072,
+      "context_window": 1048576,
       "deployment": {
         "backend_urls": [
           "http://nim-70b-a:8000/v1/chat/completions",

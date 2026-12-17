@@ -64,7 +64,7 @@ scenarios:
           - name: TEMPERATURE
             value: '0.7'
           - name: CONTEXT_WINDOW
-            value: '4096'
+            value: '1048576'
           envFromSecretRefs:
           - ide-api-key
         endpoints:
@@ -99,7 +99,7 @@ scenarios:
           - name: TEMPERATURE
             value: '0.7'
           - name: CONTEXT_WINDOW
-            value: '4096'
+            value: '1048576'
           envFromSecretRefs:
           - ide-api-key
         endpoints:
@@ -134,7 +134,7 @@ scenarios:
           - name: TEMPERATURE
             value: '0.7'
           - name: CONTEXT_WINDOW
-            value: '4096'
+            value: '1048576'
           envFromSecretRefs:
           - ide-api-key
         endpoints:
@@ -184,7 +184,7 @@ scenarios:
           - name: TEMPERATURE
             value: '0.7'
           - name: CONTEXT_WINDOW
-            value: '4096'
+            value: '1048576'
           envFromSecretRefs:
           - ide-api-key
         endpoints:
@@ -219,7 +219,7 @@ scenarios:
           - name: TEMPERATURE
             value: '0.7'
           - name: CONTEXT_WINDOW
-            value: '4096'
+            value: '1048576'
           envFromSecretRefs:
           - ide-api-key
         endpoints:
@@ -254,7 +254,7 @@ scenarios:
           - name: TEMPERATURE
             value: '0.7'
           - name: CONTEXT_WINDOW
-            value: '4096'
+            value: '1048576'
           envFromSecretRefs:
           - ide-api-key
         endpoints:

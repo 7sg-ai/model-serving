@@ -16,7 +16,7 @@
       "role": "weak",
       "max_tokens": 8192,
       "temperature": 0.3,
-      "context_window": 131072,
+      "context_window": 1048576,
       "request_timeout": 300,
       "deployment": {
         "backend_url": "http://localhost:8000/v1/chat/completions",
@@ -35,7 +35,7 @@
       "role": "strong",
       "max_tokens": 32768,
       "temperature": 0.3,
-      "context_window": 131072,
+      "context_window": 1048576,
       "request_timeout": 600,
       "deployment": {
         "backend_urls": [
@@ -55,7 +55,7 @@
       "role": "judge",
       "max_tokens": 1024,
       "temperature": 0.0,
-      "context_window": 32768,
+      "context_window": 1048576,
       "deployment": {
         "backend_url": "http://localhost:8000/v1/chat/completions",
         "cuda_visible_devices": "0",

@@ -63,7 +63,7 @@ class DeployConfig:
     image: str = ""
     ngc_api_key: str = ""
     hf_token: str = ""
-    vllm_max_model_len: int = 8192
+    vllm_max_model_len: int = 1048576
     enable_prefix_caching: bool = True
     deploy_nodes: List[str] = None  # type: ignore
     remote_dir: str = "/tmp/model-serving-runtime"
@@ -274,7 +274,13 @@ def load_deploy_config(
         image=resolved_image,
         ngc_api_key=os.getenv("NGC_API_KEY", "").strip(),
         hf_token=os.getenv("HUGGING_FACE_HUB_TOKEN", os.getenv("HF_TOKEN", "")).strip(),
-        vllm_max_model_len=env_int(ctx_env, env_int("VLLM_MAX_MODEL_LEN", env_int("NIM_MAX_MODEL_LEN", 8192))),
+        vllm_max_model_len=env_int(
+            ctx_env,
+            env_int(
+                "VLLM_MAX_MODEL_LEN",
+                env_int("NIM_MAX_MODEL_LEN", env_int("CONTEXT_WINDOW", 1048576)),
+            ),
+        ),
         enable_prefix_caching=env_bool("VLLM_ENABLE_PREFIX_CACHING", default=True),
         deploy_nodes=split_csv(os.getenv("DEPLOY_NODES", "")),
         remote_dir=(

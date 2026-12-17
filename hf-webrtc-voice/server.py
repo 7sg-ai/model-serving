@@ -50,6 +50,7 @@ DEFAULT_MODEL_NAME = os.getenv(
 ).strip()
 DEFAULT_TEMPERATURE = float(os.getenv("TEMPERATURE", "0.7"))
 DEFAULT_MAX_TOKENS = int(os.getenv("MAX_TOKENS", "1024"))
+CONTEXT_WINDOW = int(os.getenv("CONTEXT_WINDOW", "1048576"))
 VLLM_API_KEY = os.getenv("VLLM_API_KEY", os.getenv("OPENAI_API_KEY", ""))
 
 default_backend = MN_CFG.backend_urls[0] if MN_CFG.backend_urls else ""
@@ -167,6 +168,7 @@ def health():
             model=MODEL_NAME,
             inference_backend="vllm",
             loads_weights_locally=False,
+            context_window=CONTEXT_WINDOW,
             web_access=WEB.stats(),
             catalog=CATALOG.health_block(),
         )

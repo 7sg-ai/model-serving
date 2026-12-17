@@ -29,6 +29,7 @@ DEFAULT_MODEL_NAME = os.getenv(
 ).strip()
 DEFAULT_TEMPERATURE = float(os.getenv("TEMPERATURE", "0.7"))
 DEFAULT_MAX_TOKENS = int(os.getenv("MAX_TOKENS", "1024"))
+CONTEXT_WINDOW = int(os.getenv("CONTEXT_WINDOW", "1048576"))
 VLLM_API_KEY = os.getenv("VLLM_API_KEY", os.getenv("OPENAI_API_KEY", ""))
 REQUEST_TIMEOUT = float(os.getenv("VLLM_TIMEOUT", "300"))
 

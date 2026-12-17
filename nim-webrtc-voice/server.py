@@ -46,6 +46,7 @@ NIM_API_URL = os.getenv("NIM_API_URL", "http://localhost:8000/v1/chat/completion
 DEFAULT_MODEL_NAME = os.getenv("NIM_MODEL_NAME", "").strip()
 DEFAULT_TEMPERATURE = float(os.getenv("TEMPERATURE", "0.7"))
 DEFAULT_MAX_TOKENS = int(os.getenv("MAX_TOKENS", "1024"))
+CONTEXT_WINDOW = int(os.getenv("CONTEXT_WINDOW", "1048576"))
 
 default_backend = MN_CFG.backend_urls[0] if MN_CFG.backend_urls else NIM_API_URL
 SY_CFG = load_app_models(
@@ -156,7 +157,12 @@ def get_conversation(conv_id):
 @app.route("/health", methods=["GET"])
 def health():
     return jsonify(
-        CLUSTER.health(model=MODEL_NAME, web_access=WEB.stats(), catalog=CATALOG.health_block())
+        CLUSTER.health(
+            model=MODEL_NAME,
+            context_window=CONTEXT_WINDOW,
+            web_access=WEB.stats(),
+            catalog=CATALOG.health_block(),
+        )
     ), 200
 
 

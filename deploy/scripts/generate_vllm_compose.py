@@ -74,7 +74,7 @@ def main() -> None:
     if not model:
         raise SystemExit("VLLM_MODEL or HF_MODEL_NAME must be set.")
     image = os.getenv("VLLM_IMAGE", "vllm/vllm-openai:latest")
-    max_model_len = env_int("VLLM_MAX_MODEL_LEN", 8192)
+    max_model_len = env_int("VLLM_MAX_MODEL_LEN", env_int("CONTEXT_WINDOW", 1048576))
     port = env_int("VLLM_PORT", 8000)
     gpu_list = split_csv(os.getenv("GPU_DEVICES", os.getenv("CUDA_VISIBLE_DEVICES", "")))
     needed = replicas * gpus_per
