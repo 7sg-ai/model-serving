@@ -103,7 +103,8 @@ serves any backend-supported checkpoint from Hugging Face, S3, NGC, or a local d
 export NIM_BACKEND=sglang
 export NIM_IMAGE=nvcr.io/nim/nvidia/sglang-model-free-nim:latest
 export NIM_MODEL_PATH=hf://Qwen/Qwen2.5-Coder-32B-Instruct
-export NIM_SERVED_MODEL_NAME=Qwen/Qwen2.5-Coder-32B-Instruct
+export NIM_SERVED_MODEL_NAME=qwen/qwen2.5-coder-32b-instruct
+export NIM_TOOL_CALL_PARSER=qwen25
 export NGC_API_KEY=...
 export HUGGING_FACE_HUB_TOKEN=...
 ```

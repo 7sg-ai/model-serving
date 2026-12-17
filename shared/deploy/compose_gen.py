@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import List, Sequence, Tuple
 
 from .config import DeployConfig
-from .engines import container_port, service_prefix, yaml_quote
+from .engines import container_port, is_sglang_nim_image, service_prefix, yaml_quote
 
 try:
     from .scheduler import NodePlan, ReplicaPlacement
@@ -100,6 +100,21 @@ def _vllm_service_lines(
         )
     if cfg.trust_remote_code:
         lines.append('      - "--trust-remote-code"')
+    if cfg.tool_call_parser:
+        lines.extend(
+            [
+                '      - "--enable-auto-tool-choice"',
+                '      - "--tool-call-parser"',
+                "      - %s" % yaml_quote(cfg.tool_call_parser),
+            ]
+        )
+    if cfg.reasoning_parser:
+        lines.extend(
+            [
+                '      - "--reasoning-parser"',
+                "      - %s" % yaml_quote(cfg.reasoning_parser),
+            ]
+        )
     for arg in cfg.extra_args:
         lines.append("      - %s" % yaml_quote(arg))
     lines.extend(
@@ -224,6 +239,21 @@ def _nim_service_lines(
             lines.append('      NIM_MAX_MODEL_LEN: "%s"' % cfg.vllm_max_model_len)
         if cfg.trust_remote_code:
             lines.append('      NIM_TRUST_CUSTOM_CODE: "1"')
+        passthrough_args: List[str] = []
+        if cfg.tool_call_parser:
+            if not is_sglang_nim_image(cfg.image):
+                passthrough_args.append("--enable-auto-tool-choice")
+            passthrough_args.extend(["--tool-call-parser", cfg.tool_call_parser])
+        if cfg.reasoning_parser:
+            passthrough_args.extend(["--reasoning-parser", cfg.reasoning_parser])
+        for arg in cfg.extra_args:
+            if arg:
+                passthrough_args.append(str(arg))
+        if passthrough_args:
+            lines.append(
+                "      NIM_PASSTHROUGH_ARGS: %s"
+                % yaml_quote(" ".join(passthrough_args))
+            )
     lines.extend(
         [
             "    ports:",

@@ -22,7 +22,10 @@
         "backend_url": "http://localhost:8000/v1/chat/completions",
         "cuda_visible_devices": "0",
         "gpu_count": 1,
-        "nim_image": "nvcr.io/nim/qwen/qwen2.5-coder-32b-instruct:latest",
+        "nim_image": "nvcr.io/nim/nvidia/sglang-model-free-nim:latest",
+        "nim_model_path": "hf://Qwen/Qwen2.5-Coder-32B-Instruct",
+        "nim_served_model_name": "qwen/qwen2.5-coder-32b-instruct",
+        "tool_call_parser": "qwen25",
         "deploy_mode": "replica"
       }
     },

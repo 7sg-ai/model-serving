@@ -17,6 +17,7 @@ from shared.backends.openai_tools import (
     build_passthrough_extra,
     build_tools_extra,
     is_tool_continuation,
+    is_tool_unsupported_error,
     openai_error_from_upstream,
     request_has_tools,
     resolve_max_tokens,
@@ -24,6 +25,8 @@ from shared.backends.openai_tools import (
     should_preserve_client_transcript,
     stable_session_id,
 )
+from shared.deploy.config import load_deploy_config
+from shared.deploy.compose_gen import _nim_service_lines, _vllm_service_lines
 
 
 def test_extract_search_query():
@@ -312,6 +315,64 @@ def test_stream_recovers_cut_json_without_relabeling():
     assert "max_tokens" not in blob
 
 
+def test_model_free_nim_and_vllm_tool_parser():
+    # SGLang Model-Free NIM is selected by default for qwen/qwen2.5-coder-32b-instruct
+    nim_cfg = load_deploy_config("nim", model_id="qwen/qwen2.5-coder-32b-instruct")
+    assert nim_cfg.model_free_nim()
+    assert "sglang-model-free-nim" in nim_cfg.image
+    assert nim_cfg.nim_model_path == "hf://Qwen/Qwen2.5-Coder-32B-Instruct"
+    assert nim_cfg.nim_served_model_name == "qwen/qwen2.5-coder-32b-instruct"
+    assert nim_cfg.tool_call_parser == "qwen25"
+    nim_yaml = "\n".join(_nim_service_lines(nim_cfg, "nim-0", ["0"], 8000))
+    assert 'NIM_MODEL_PATH: "hf://Qwen/Qwen2.5-Coder-32B-Instruct"' in nim_yaml
+    assert 'NIM_SERVED_MODEL_NAME: "qwen/qwen2.5-coder-32b-instruct"' in nim_yaml
+    assert 'NIM_PASSTHROUGH_ARGS: "--tool-call-parser qwen25"' in nim_yaml
+    assert "--enable-auto-tool-choice" not in nim_yaml
+
+    # vLLM Model-Free NIM adds --enable-auto-tool-choice + hermes parser
+    vllm_nim_cfg = load_deploy_config(
+        "nim",
+        model_id="qwen/qwen2.5-coder-32b-instruct",
+        image="nvcr.io/nim/nvidia/vllm-model-free-nim:latest",
+    )
+    assert vllm_nim_cfg.tool_call_parser == "hermes"
+    vllm_nim_yaml = "\n".join(_nim_service_lines(vllm_nim_cfg, "nim-0", ["0"], 8000))
+    assert (
+        'NIM_PASSTHROUGH_ARGS: "--enable-auto-tool-choice --tool-call-parser hermes"'
+        in vllm_nim_yaml
+    )
+
+    # Community vLLM adds --enable-auto-tool-choice and --tool-call-parser hermes
+    vllm_cfg = load_deploy_config("vllm", model_id="Qwen/Qwen2.5-Coder-32B-Instruct")
+    assert vllm_cfg.tool_call_parser == "hermes"
+    vllm_yaml = "\n".join(_vllm_service_lines(vllm_cfg, "vllm-0", ["0"], 8000))
+    assert '"--enable-auto-tool-choice"' in vllm_yaml
+    assert '"--tool-call-parser"' in vllm_yaml
+    assert '"hermes"' in vllm_yaml
+
+
+def test_tool_unsupported_error_and_escalation_fallback():
+    err_msg = (
+        "Tool use has not been enabled, because it is unsupported by "
+        "qwen/qwen2.5-coder-32b-instruct."
+    )
+    exc = Exception("400 Bad Request")
+    exc.response = _Resp(
+        400,
+        {
+            "object": "error",
+            "message": err_msg,
+            "type": "BadRequestError",
+            "param": None,
+            "code": 400,
+        },
+    )
+    assert is_tool_unsupported_error(exc=exc)
+    body, status = openai_error_from_upstream(exc)
+    assert status == 400
+    assert "Model-Free NIM" in body["error"]["message"]
+
+
 if __name__ == "__main__":
     test_extract_search_query()
     test_parse_ddg_html()
@@ -323,4 +384,6 @@ if __name__ == "__main__":
     test_thinking_round_trip_and_caller_stays_off_openai()
     test_truncated_tool_json_keeps_siblings()
     test_stream_recovers_cut_json_without_relabeling()
+    test_model_free_nim_and_vllm_tool_parser()
+    test_tool_unsupported_error_and_escalation_fallback()
     print("all tests passed")

@@ -23,13 +23,19 @@ An OpenAI-compatible API server that connects NIM models to IDEs like Cline and 
 
 ### 1. Start NIM Container
 
+> **Note for IDE Tool Calling (`qwen/qwen2.5-coder-32b-instruct`):** NVIDIA's catalog image `nvcr.io/nim/qwen/qwen2.5-coder-32b-instruct:latest` does not enable OpenAI tool calling (`"Tool use has not been enabled, because it is unsupported by qwen/qwen2.5-coder-32b-instruct."`). For Cline/Cursor tool loops, run **Model-Free NIM** with `--tool-call-parser qwen25` (auto-deploy sets this automatically):
+
 ```bash
 docker run -d \
   --gpus all \
+  --shm-size=16gb \
   --name nim-qwen \
   -p 8000:8000 \
   -e NGC_API_KEY=your_ngc_api_key \
-  nvcr.io/nim/qwen/qwen2.5-coder-32b-instruct:latest
+  -e NIM_MODEL_PATH=hf://Qwen/Qwen2.5-Coder-32B-Instruct \
+  -e NIM_SERVED_MODEL_NAME=qwen/qwen2.5-coder-32b-instruct \
+  -e NIM_PASSTHROUGH_ARGS="--tool-call-parser qwen25" \
+  nvcr.io/nim/nvidia/sglang-model-free-nim:latest
 ```
 
 ### 2. Install Python Dependencies

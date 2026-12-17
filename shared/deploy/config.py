@@ -9,6 +9,7 @@ from .engines import (
     default_image,
     default_model_id,
     default_port,
+    default_tool_call_parser,
     is_model_free_nim_image,
     nim_model_path as build_nim_model_path,
     normalize_engine,
@@ -208,18 +209,40 @@ def load_deploy_config(
         if trust_remote_code is not None
         else env_bool("TRUST_REMOTE_CODE", env_bool("NIM_TRUST_CUSTOM_CODE", default=False))
     )
-    tool_parser = (
+    raw_tool_parser = (
         tool_call_parser
         if tool_call_parser is not None
-        else os.getenv("SGLANG_TOOL_CALL_PARSER", os.getenv("TOOL_CALL_PARSER", ""))
+        else os.getenv(
+            "NIM_TOOL_CALL_PARSER",
+            os.getenv(
+                "VLLM_TOOL_CALL_PARSER",
+                os.getenv("SGLANG_TOOL_CALL_PARSER", os.getenv("TOOL_CALL_PARSER", "")),
+            ),
+        )
     )
+    if (raw_tool_parser or "").strip().lower() in ("none", "false", "off", "0", "disable", "disabled"):
+        tool_parser = ""
+    elif (raw_tool_parser or "").strip():
+        tool_parser = raw_tool_parser.strip()
+    else:
+        tool_parser = default_tool_call_parser(engine, model_id=model, image=resolved_image)
+
     reason_parser = (
         reasoning_parser
         if reasoning_parser is not None
-        else os.getenv("SGLANG_REASONING_PARSER", os.getenv("REASONING_PARSER", ""))
+        else os.getenv(
+            "NIM_REASONING_PARSER",
+            os.getenv(
+                "VLLM_REASONING_PARSER",
+                os.getenv("SGLANG_REASONING_PARSER", os.getenv("REASONING_PARSER", "")),
+            ),
+        )
     )
     args = list(extra_args) if extra_args is not None else split_csv(
-        os.getenv("SGLANG_EXTRA_ARGS", os.getenv("ENGINE_EXTRA_ARGS", ""))
+        os.getenv(
+            "NIM_EXTRA_ARGS",
+            os.getenv("SGLANG_EXTRA_ARGS", os.getenv("ENGINE_EXTRA_ARGS", "")),
+        )
     )
     ctx_env = "SGLANG_CONTEXT_LENGTH" if engine == "sglang" else "VLLM_MAX_MODEL_LEN"
 

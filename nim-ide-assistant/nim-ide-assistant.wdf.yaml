@@ -212,7 +212,7 @@ scenarios:
           regions:
           - us-central1
           image:
-            repository: nvcr.io/nim/qwen/qwen2.5-coder-32b-instruct
+            repository: nvcr.io/nim/nvidia/sglang-model-free-nim
             tag: latest
           resources:
             cpu: '4'
@@ -227,8 +227,14 @@ scenarios:
               metric: cpu
               target: 70
           env:
+          - name: NIM_MODEL_PATH
+            value: hf://Qwen/Qwen2.5-Coder-32B-Instruct
+          - name: NIM_SERVED_MODEL_NAME
+            value: qwen/qwen2.5-coder-32b-instruct
           - name: NIM_MODEL_NAME
             value: qwen/qwen2.5-coder-32b-instruct
+          - name: NIM_PASSTHROUGH_ARGS
+            value: --tool-call-parser qwen25
           envFromSecretRefs:
           - ngc-api-key
         endpoints:
@@ -566,7 +572,7 @@ scenarios:
           regions:
           - cell2
           image:
-            repository: nvcr.io/nim/qwen/qwen2.5-coder-32b-instruct
+            repository: nvcr.io/nim/nvidia/sglang-model-free-nim
             tag: latest
           resources:
             cpu: '4'
@@ -581,8 +587,14 @@ scenarios:
               metric: cpu
               target: 70
           env:
+          - name: NIM_MODEL_PATH
+            value: hf://Qwen/Qwen2.5-Coder-32B-Instruct
+          - name: NIM_SERVED_MODEL_NAME
+            value: qwen/qwen2.5-coder-32b-instruct
           - name: NIM_MODEL_NAME
             value: qwen/qwen2.5-coder-32b-instruct
+          - name: NIM_PASSTHROUGH_ARGS
+            value: --tool-call-parser qwen25
           envFromSecretRefs:
           - ngc-api-key
         endpoints:
@@ -785,7 +797,7 @@ scenarios:
           regions:
           - khyathi
           image:
-            repository: nvcr.io/nim/qwen/qwen2.5-coder-32b-instruct
+            repository: nvcr.io/nim/nvidia/sglang-model-free-nim
             tag: latest
           resources:
             cpu: '4'
@@ -800,8 +812,14 @@ scenarios:
               metric: cpu
               target: 70
           env:
+          - name: NIM_MODEL_PATH
+            value: hf://Qwen/Qwen2.5-Coder-32B-Instruct
+          - name: NIM_SERVED_MODEL_NAME
+            value: qwen/qwen2.5-coder-32b-instruct
           - name: NIM_MODEL_NAME
             value: qwen/qwen2.5-coder-32b-instruct
+          - name: NIM_PASSTHROUGH_ARGS
+            value: --tool-call-parser qwen25
           envFromSecretRefs:
           - ngc-api-key
         endpoints:

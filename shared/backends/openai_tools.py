@@ -45,6 +45,14 @@ _CONTEXT_ERROR_RE = re.compile(
     re.IGNORECASE,
 )
 
+_TOOL_UNSUPPORTED_RE = re.compile(
+    r"tool use has not been enabled|"
+    r"tool(?:s| choice| calling| use)? .*not supported|"
+    r"requires --enable-auto-tool-choice|"
+    r"--tool-call-parser to be set",
+    re.IGNORECASE,
+)
+
 
 def _env_bool(name: str, default: bool = False) -> bool:
     raw = os.getenv(name)
@@ -325,6 +333,30 @@ def is_context_length_error(
     return False
 
 
+def is_tool_unsupported_error(
+    message: str = "",
+    payload: Any = None,
+    exc: Optional[BaseException] = None,
+) -> bool:
+    """True when upstream rejects a request because tool calling is disabled/unsupported."""
+    parts = [message or "", _error_blob(payload)]
+    if exc is not None:
+        parts.append(str(exc))
+        response = getattr(exc, "response", None)
+        if response is not None:
+            try:
+                parts.append(_error_blob(response.json()))
+            except Exception:
+                try:
+                    parts.append(response.text or "")
+                except Exception:
+                    pass
+    blob = " ".join(p for p in parts if p)
+    if not blob:
+        return False
+    return bool(_TOOL_UNSUPPORTED_RE.search(blob))
+
+
 def openai_error_from_upstream(
     exc: BaseException,
     *,
@@ -370,6 +402,17 @@ def openai_error_from_upstream(
             },
             400,
         )
+
+    if is_tool_unsupported_error(message, payload, exc):
+        hint = (
+            " (Hint: NVIDIA's catalog NIM image for this model disables tool calling. "
+            "Self-host with Model-Free NIM — nvcr.io/nim/nvidia/sglang-model-free-nim:latest "
+            "with NIM_MODEL_PATH=hf://Qwen/Qwen2.5-Coder-32B-Instruct, "
+            "NIM_SERVED_MODEL_NAME=qwen/qwen2.5-coder-32b-instruct, and "
+            'NIM_PASSTHROUGH_ARGS="--tool-call-parser qwen25" — and stop any old catalog container.)'
+        )
+        if "Model-Free NIM" not in (message or ""):
+            message = (message or "Tool use is not enabled on the upstream backend.") + hint
 
     http_status = status if status and 400 <= status < 600 else 500
     err_type = "invalid_request_error" if http_status < 500 else "server_error"
