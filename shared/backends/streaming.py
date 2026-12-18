@@ -565,20 +565,39 @@ def flask_sse_from_upstream(
     on_complete: Optional[Callable[[str], None]] = None,
     status: int = 200,
 ):
-    """Flask Response that proxies upstream OpenAI SSE."""
-    from flask import Response
+    """Flask Response that proxies upstream OpenAI SSE.
+
+    Stops reading (and closes the upstream request, so the model server aborts
+    generation) as soon as the client disconnects.
+    """
+    from flask import Response, has_request_context, request
 
     collected: List[str] = []
+    client_gone = (
+        request.environ.get("waitress.client_disconnected") if has_request_context() else None
+    )
 
     def _on_delta(delta: str) -> None:
         collected.append(delta)
 
     def generate() -> Iterator[bytes]:
+        chunks = iter_upstream_sse(upstream, on_delta=_on_delta, ensure_done=True)
+        finished = False
         try:
-            for chunk in iter_upstream_sse(upstream, on_delta=_on_delta, ensure_done=True):
+            for chunk in chunks:
+                if client_gone is not None and client_gone():
+                    logger.info("client disconnected; closing upstream stream")
+                    break
                 yield chunk
+            else:
+                finished = True
         finally:
-            if on_complete:
+            chunks.close()
+            try:
+                upstream.close()
+            except Exception:
+                pass
+            if on_complete and finished:
                 try:
                     on_complete("".join(collected))
                 except Exception:
