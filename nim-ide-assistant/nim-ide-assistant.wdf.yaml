@@ -25,7 +25,7 @@ apiVersion: wdf.7sg.ai/v2
 kind: WorkloadDefinition
 metadata:
   name: nim-ide-assistant
-  version: 1.3.5
+  version: 1.3.6
   description: NIM-backed OpenAI-compatible API + Web UI (API key management) for IDE coding assistants (Cline/Cursor). rke2-gpu deploys onto the cell2 GPU node. gcp-gpu-vm stays the SSH compose path.
   tags:
     env: dev
@@ -778,14 +778,16 @@ scenarios:
         accepted_answer_rate_min_pct: 60
       gate_enabled: false
     slos:
-      latency:
+      ttft:
         p95_ms: 5000
+      latency:
+        p95_ms: 120000
       reliability:
         error_rate_max_pct: 5
     models:
     - model: qwen/qwen2.5-coder-32b-instruct
       minReplicaCount: 1
-      maxReplicaCount: 2
+      maxReplicaCount: 4
       serving:
         provider: rke2
         endpointEnv: NIM_API_URL
@@ -808,10 +810,10 @@ scenarios:
               type: RTX6000
           autoscaling:
             minReplicas: 1
-            maxReplicas: 2
+            maxReplicas: 4
             policy:
-              metric: cpu
-              target: 70
+              metric: inflight_requests
+              target: 8
           env:
           - name: NIM_MODEL_PATH
             value: hf://Qwen/Qwen2.5-Coder-32B-Instruct
